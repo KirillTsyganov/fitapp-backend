@@ -2,9 +2,9 @@
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from models import db, Flow, PushupSet, WorkoutSession
+from models import db, Flow, ExerciseSet, WorkoutSession
 
-# Only the pushup/lunge circuit is logged today; extend as new exercise types are added.
+# Exercise mapping to movement patterns - extend as new exercise types are added.
 EXERCISE_TO_PATTERN = {
     'pushups': 'horizontal_push',
     'lunges': 'knee_dominant',
@@ -102,11 +102,11 @@ def get_user_snapshot(user_id: int, overrides: dict | None = None) -> UserSnapsh
     """Must be called inside a Flask app context."""
     now = datetime.utcnow()
     rows = (
-        db.session.query(PushupSet.session_id, PushupSet.exercise_type, PushupSet.reps, PushupSet.created_at)
-        .join(WorkoutSession, PushupSet.session_id == WorkoutSession.id)
+        db.session.query(ExerciseSet.session_id, ExerciseSet.exercise_type, ExerciseSet.reps, ExerciseSet.created_at)
+        .join(WorkoutSession, ExerciseSet.session_id == WorkoutSession.id)
         .filter(
             WorkoutSession.user_id == user_id,
-            PushupSet.created_at >= now - timedelta(days=LOOKBACK_DAYS),
+            ExerciseSet.created_at >= now - timedelta(days=LOOKBACK_DAYS),
         )
         .all()
     )

@@ -28,11 +28,12 @@ class WorkoutSession(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
     # Relationships
-    sets = db.relationship('PushupSet', backref='session', lazy=True)
+    sets = db.relationship('ExerciseSet', backref='session', lazy=True)
 
 
-class PushupSet(db.Model):
-    __tablename__ = 'pushup_sets'
+class ExerciseSet(db.Model):
+    """Logged exercise set within a workout session."""
+    __tablename__ = 'pushup_sets'  # Keep for DB compatibility
 
     id = db.Column(db.Integer, primary_key=True)
     session_id = db.Column(db.Integer, db.ForeignKey('workout_sessions.id'), nullable=False)
@@ -95,4 +96,8 @@ class Flow(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
 
     user = db.relationship('User', backref=db.backref('flows', lazy=True))
+
+
+# Backward compatibility alias
+PushupSet = ExerciseSet
 
