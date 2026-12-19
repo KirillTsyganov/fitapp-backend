@@ -4,7 +4,7 @@ from typing import Callable
 
 from openai import OpenAI, OpenAIError
 
-from schemas import CoachChatRequest, CoachWorkoutResponse, CreateFlowRequest
+from schemas import ChatTurn, CoachChatRequest, CoachWorkoutResponse, CreateFlowRequest
 
 from . import memory, rules
 from .config import OPENAI_API_KEY, OPENAI_MODEL, OPENAI_REASONING_EFFORT, OPENAI_TIMEOUT_SECONDS
@@ -78,6 +78,7 @@ def _generate(
     target_focus: str | None = None,
     flow_mode: bool = False,
     structure: str | None = None,
+    history: list[ChatTurn] | None = None,
 ) -> CoachWorkoutResponse:
     snapshot = memory.get_user_snapshot(user_id, overrides)
     context = _build_context_message(
@@ -89,6 +90,7 @@ def _generate(
         *FEW_SHOT_MESSAGES,
         {'role': 'system', 'content': context},
         *([{'role': 'system', 'content': FLOW_MODE_INSTRUCTIONS}] if flow_mode else []),
+        *[{'role': turn.role, 'content': turn.content} for turn in history or []],
         {'role': 'user', 'content': user_message},
     ]
 
@@ -115,6 +117,7 @@ def chat(user_id: int, req: CoachChatRequest) -> CoachWorkoutResponse:
         user_id, req.message, req.available_equipment, req.target_duration_minutes, req.context_overrides,
         validate=rules.validate_workout,
         structure=req.structure_preference,
+        history=req.history,
     )
 
 
@@ -130,6 +133,7 @@ def generate_flow(user_id: int, req: CreateFlowRequest) -> CoachWorkoutResponse:
         target_focus=target_focus,
         flow_mode=True,
         structure=req.structure_preference,
+        history=req.history,
     )
     # The runner plays exactly this timeline, so report it rather than the model's own estimate.
     result.estimated_total_minutes = round(rules.total_seconds(result) / 60)

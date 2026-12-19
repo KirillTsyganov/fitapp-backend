@@ -159,7 +159,8 @@ def format_context(snapshot: UserSnapshot) -> str:
         f"- Skill goals: {', '.join(snapshot.skill_goals) or 'none reported'}",
         '- Logged data only covers the pushup/lunge circuit; other training is unknown.',
         '',
-        f'## Recent flows (last {FLOW_LOOKBACK_DAYS} days)',
+        f'## Recently generated flows (last {FLOW_LOOKBACK_DAYS} days)',
+        '- These flows were saved, not necessarily performed; do not treat them as completed workouts.',
     ]
     if snapshot.recent_flows:
         for f in snapshot.recent_flows:
