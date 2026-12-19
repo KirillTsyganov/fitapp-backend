@@ -63,7 +63,8 @@ allocated_seconds (positive integer), an rpe from 1 to 10, and rest_seconds. Use
 regressions (see the form cues rule below); use null for any other field that does not apply.
 For animation_slug, choose the closest actually supported movement only when its posture and movement match: \
 hip_hinge, squat, lunge, horizontal_push (floor push-up), overhead_press, plank, scapular_plank, \
-glute_bridge, hamstring_sweep, seated_long_sit, puppy_pose, cat_cow, quadruped_hip_car, dead_bug, hip_airplane, \
+glute_bridge, hamstring_walkout, hamstring_sweep, seated_long_sit, puppy_pose, cat_cow, \
+cat_cow_scapular_reach (both hands on the floor), cat_cow_arm_reach (one arm forward), quadruped_hip_car, dead_bug, hip_airplane, \
 prone_swimmer or good_morning. Prefer supported exercises when appropriate, but never compromise safety. \
 If no supported animation fits, use null rather than an unrelated movement. Exercise notes must be complete \
 even when an animation exists.
