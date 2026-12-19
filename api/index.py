@@ -729,5 +729,20 @@ def coach_list_flows():
     return jsonify([_serialize_coach_flow(f) for f in flows])
 
 
+@app.route('/api/coach/flows/<int:flow_id>', methods=['DELETE'])
+def coach_delete_flow(flow_id):
+    """Delete only a flow belonging to the authenticated user."""
+    user = _current_user()
+    if not user:
+        return jsonify({'error': 'Unauthorized'}), 401
+
+    flow = Flow.query.filter_by(id=flow_id, user_id=user.id).first()
+    if not flow:
+        return jsonify({'error': 'Flow not found'}), 404
+    db.session.delete(flow)
+    db.session.commit()
+    return '', 204
+
+
 if __name__ == '__main__':
     app.run(debug=os.environ.get('FLASK_DEBUG', 'false').lower() == 'true', port=5000)
