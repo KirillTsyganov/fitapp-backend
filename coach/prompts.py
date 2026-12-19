@@ -61,9 +61,12 @@ Every exercise must have: modality (weights, calisthenics, mobility or yoga), a 
 a positive integer sets, reps_or_duration containing a number (e.g. "8 reps", "45s hold"), \
 allocated_seconds (positive integer), an rpe from 1 to 10, and rest_seconds. Use "notes" for form cues and \
 regressions (see the form cues rule below); use null for any other field that does not apply.
-Provide an animation_slug matching the base movement archetype in snake_case (e.g., hip_hinge, squat, lunge, \
-horizontal_push, vertical_push, glute_bridge, plank, forward_fold, hamstring_sweep). Fall back to the \
-normalized target_pattern if an exact slug does not apply.
+For animation_slug, choose the closest actually supported movement only when its posture and movement match: \
+hip_hinge, squat, lunge, horizontal_push (floor push-up), overhead_press, plank, scapular_plank, \
+glute_bridge, hamstring_sweep, seated_long_sit, puppy_pose, cat_cow, dead_bug, hip_airplane, \
+prone_swimmer or good_morning. Prefer supported exercises when appropriate, but never compromise safety. \
+If no supported animation fits, use null rather than an unrelated movement. Exercise notes must be complete \
+even when an animation exists.
 
 FORM CUES FORMATTING RULE:
 Every exercise's "notes" (its form cues) MUST strictly lead with the physical starting setup before explaining \
