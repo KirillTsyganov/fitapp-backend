@@ -1,6 +1,7 @@
-from pydantic import BaseModel, EmailStr, Field
+import re
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints, field_validator
 from datetime import datetime
-from typing import Optional, List, Literal
+from typing import Annotated, Optional, List, Literal
 
 # ----------------------------------------------------
 # USER SCHEMAS
@@ -123,10 +124,49 @@ class CreateFlowRequest(BaseModel):
     structure_preference: Optional[Literal["linear", "circuit"]] = None
     context_overrides: Optional[dict] = None
 
+class ExerciseCustomization(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    sets: Optional[int] = Field(None, strict=True, ge=1, le=50)
+    allocated_seconds: Optional[int] = Field(None, strict=True, ge=1, le=1800)
+    reps_or_duration: Optional[str] = Field(None, min_length=1, max_length=100, pattern=r'\d')
+
+    @field_validator('reps_or_duration')
+    @classmethod
+    def reasonable_reps(cls, value):
+        if value is not None:
+            match = re.search(r'\b(\d+)\s*reps?\b', value, re.I)
+            if match and not 1 <= int(match.group(1)) <= 500:
+                raise ValueError('Repetitions must be between 1 and 500')
+        return value
+
+
+ExerciseId = Annotated[str, StringConstraints(pattern=r'^\d{1,3}:\d{1,3}$')]
+
+
+class FlowCustomizationData(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    # Each entry identifies an exercise in the immutable coach response as "block:index".
+    blocks: List[List[ExerciseId]] = Field(..., max_length=50)
+    edits: dict[ExerciseId, ExerciseCustomization] = Field(default_factory=dict, max_length=100)
+
+    @field_validator('blocks')
+    @classmethod
+    def limit_exercises(cls, blocks):
+        if sum(len(block) for block in blocks) > 100:
+            raise ValueError('Too many exercises')
+        return blocks
+
+
+class FlowCustomizationUpdate(FlowCustomizationData):
+    version: int = Field(..., strict=True, ge=0)
+
+
 class FlowRecordResponse(BaseModel):
     id: int
     name: str
     target_focus: str
     duration_minutes: int
     routine_data: CoachWorkoutResponse
+    customization: Optional[FlowCustomizationData] = None
+    customization_version: int = 0
     created_at: str

@@ -16,11 +16,12 @@ from authlib.integrations.flask_client import OAuth
 from flask import Flask, jsonify, redirect, request, url_for
 from flask_cors import CORS
 from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError
 
-from models import db, User, WorkoutSession, PushupSet, UserSettings, Flow
+from models import db, User, WorkoutSession, PushupSet, UserSettings, Flow, FlowCustomization
 from schemas import (
     UserCreate, SetCreate, RoundCreate,
-    CoachChatRequest, CreateFlowRequest, FlowRecordResponse,
+    CoachChatRequest, CreateFlowRequest, FlowRecordResponse, FlowCustomizationUpdate,
 )
 from vercel_path import RestoreVercelPath
 
@@ -668,14 +669,19 @@ def _get_coach_engine():
 
 
 def _serialize_coach_flow(flow: Flow):
-    return FlowRecordResponse(
+    result = FlowRecordResponse(
         id=flow.id,
         name=flow.name,
         target_focus=flow.target_focus,
         duration_minutes=flow.duration_minutes,
         routine_data=flow.routine_data,
+        customization=flow.customization.data if flow.customization else None,
+        customization_version=flow.customization.version if flow.customization else 0,
         created_at=flow.created_at.isoformat(),
     ).model_dump(mode='json')
+    # Keep absent override fields absent; null would erase the original value on merge.
+    result['customization'] = flow.customization.data if flow.customization else None
+    return result
 
 
 @app.route('/api/coach/chat', methods=['POST'])
@@ -733,6 +739,56 @@ def coach_list_flows():
         return jsonify({'error': 'Unauthorized'}), 401
     flows = Flow.query.filter_by(user_id=user.id).order_by(Flow.created_at.desc()).all()
     return jsonify([_serialize_coach_flow(f) for f in flows])
+
+
+@app.route('/api/coach/flows/<int:flow_id>/customization', methods=['PUT'])
+def coach_update_flow_customization(flow_id):
+    """Store user adjustments separately from the original AI-generated routine."""
+    user = _current_user()
+    if not user:
+        return jsonify({'error': 'Unauthorized'}), 401
+    flow = Flow.query.filter_by(id=flow_id, user_id=user.id).first()
+    if not flow:
+        return jsonify({'error': 'Flow not found'}), 404
+    try:
+        data = FlowCustomizationUpdate.model_validate(request.get_json(silent=True))
+    except ValidationError as exc:
+        return jsonify({'errors': exc.errors(include_url=False, include_context=False)}), 422
+
+    original_blocks = flow.routine_data.get('blocks') or []
+    expected = {
+        f'{block_index}:{exercise_index}'
+        for block_index, block in enumerate(original_blocks)
+        for exercise_index, _ in enumerate(block.get('exercises') or [])
+    }
+    submitted = [exercise_id for block in data.blocks for exercise_id in block]
+    if (len(data.blocks) != len(original_blocks)
+            or any(len(block) != len(original_blocks[i].get('exercises') or []) for i, block in enumerate(data.blocks))
+            or len(submitted) != len(expected) or set(submitted) != expected
+            or not set(data.edits).issubset(expected)):
+        return jsonify({'error': 'Invalid exercise order or adjustments'}), 422
+
+    payload = data.model_dump(mode='json', exclude={'version'}, exclude_none=True)
+    if data.version == 0:
+        if flow.customization:
+            return jsonify({'error': 'Flow changed elsewhere. Reload before saving.'}), 409
+        db.session.add(FlowCustomization(flow_id=flow.id, data=payload, version=1))
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            return jsonify({'error': 'Flow changed elsewhere. Reload before saving.'}), 409
+    else:
+        updated = FlowCustomization.query.filter_by(flow_id=flow.id, version=data.version).update(
+            {FlowCustomization.data: payload, FlowCustomization.version: data.version + 1,
+             FlowCustomization.updated_at: datetime.utcnow()}, synchronize_session=False,
+        )
+        if not updated:
+            db.session.rollback()
+            return jsonify({'error': 'Flow changed elsewhere. Reload before saving.'}), 409
+        db.session.commit()
+    db.session.expire(flow, ['customization'])
+    return jsonify(_serialize_coach_flow(flow))
 
 
 @app.route('/api/coach/flows/<int:flow_id>', methods=['DELETE'])

@@ -66,4 +66,20 @@ class Flow(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
 
     user = db.relationship('User', backref=db.backref('flows', lazy=True))
+    customization = db.relationship(
+        'FlowCustomization', back_populates='flow', uselist=False,
+        cascade='all, delete-orphan', lazy='joined',
+    )
+
+
+class FlowCustomization(db.Model):
+    """User changes, stored separately so the coach's original routine stays intact."""
+    __tablename__ = 'flow_customizations'
+
+    flow_id = db.Column(db.Integer, db.ForeignKey('flows.id', ondelete='CASCADE'), primary_key=True)
+    data = db.Column(db.JSON, nullable=False)
+    version = db.Column(db.Integer, nullable=False, default=1)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    flow = db.relationship('Flow', back_populates='customization')
 
