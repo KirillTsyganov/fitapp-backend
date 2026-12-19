@@ -22,8 +22,6 @@ from schemas import (
     UserCreate, SetCreate, RoundCreate,
     CoachChatRequest, CreateFlowRequest, FlowRecordResponse,
 )
-from coach import engine as coach_engine
-from coach.engine import CoachError
 from vercel_path import RestoreVercelPath
 
 # --- Circuit Definition ---
@@ -663,6 +661,12 @@ def get_user_stats(user_id):
 # AI COACH ROUTES
 # ----------------------------------------------------
 
+def _get_coach_engine():
+    """Load the AI SDK only for requests that need generation."""
+    from coach import engine
+    return engine
+
+
 def _serialize_coach_flow(flow: Flow):
     return FlowRecordResponse(
         id=flow.id,
@@ -685,9 +689,10 @@ def coach_chat():
     except ValidationError as e:
         return jsonify({'errors': e.errors(include_url=False, include_context=False)}), 422
 
+    coach_engine = _get_coach_engine()
     try:
         result = coach_engine.chat(user.id, data)
-    except CoachError as exc:
+    except coach_engine.CoachError as exc:
         return jsonify({'error': str(exc)}), 502
     return jsonify(result.model_dump(mode='json'))
 
@@ -703,9 +708,10 @@ def coach_create_flow():
     except ValidationError as e:
         return jsonify({'errors': e.errors(include_url=False, include_context=False)}), 422
 
+    coach_engine = _get_coach_engine()
     try:
         result = coach_engine.generate_flow(user.id, data)
-    except CoachError as exc:
+    except coach_engine.CoachError as exc:
         return jsonify({'error': str(exc)}), 502
 
     flow = Flow(
