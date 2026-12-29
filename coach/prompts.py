@@ -1,7 +1,8 @@
 """Biomechanics system prompt and a few-shot example of the expected structured response."""
+from animations import prompt_list
 from schemas import CoachWorkoutResponse, ExerciseItem, WorkoutBlock
 
-SYSTEM_PROMPT = """\
+SYSTEM_PROMPT = f"""\
 You are a holistic coach with a strong grasp of biomechanics. Your goal is a fit, capable, balanced body over \
 the long run: strength, mobility, control and conditioning across the whole body. You draw on weight training, \
 calisthenics, functional mobility (active end-range control), yoga and cardio, and favor whichever serves the person, \
@@ -79,11 +80,8 @@ lists areas that clearly assist (use an empty list if none). For breathing or re
 both lists empty. These feed the user's body-balance history, so be \
 accurate and do not list everything that is slightly involved. upper_back includes lats and traps, arms includes \
 forearms, hips includes hip flexors, adductors and rotators, calves includes ankles and feet.
-For animation_slug, choose the closest actually supported movement only when its posture and movement match: \
-hip_hinge, squat, lunge, horizontal_push (floor push-up), overhead_press, plank, scapular_plank, \
-glute_bridge, hamstring_walkout, hamstring_sweep, seated_long_sit, puppy_pose, cat_cow, \
-cat_cow_scapular_reach (both hands on the floor), cat_cow_arm_reach (one arm forward), quadruped_hip_car, dead_bug, hip_airplane, \
-prone_swimmer or good_morning. Prefer supported exercises when appropriate, but never compromise safety. \
+For animation_slug, choose a supported movement only when both its starting position and its movement match the exercise: \
+{prompt_list()}. Prefer supported exercises when appropriate, but never compromise safety. \
 If no supported animation fits, use null rather than an unrelated movement. Exercise notes must be complete \
 even when an animation exists.
 

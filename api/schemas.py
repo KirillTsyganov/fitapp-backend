@@ -1,8 +1,9 @@
 import re
 from datetime import datetime, timedelta, timezone
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, field_validator
 from typing import Annotated, Optional, List, Literal
 
+from animations import AnimationSlug, known_slug
 from body_areas import BodyArea
 
 MIN_MINUTES, MAX_MINUTES = 5, 90
@@ -18,7 +19,7 @@ class ExerciseItem(BaseModel):
     primary_areas: List[BodyArea]  # what the exercise trains; empty only for breathing and relaxation
     secondary_areas: List[BodyArea]
     # Movement archetype for the frontend pose library; None when no illustration fits.
-    animation_slug: Optional[str] = None
+    animation_slug: Annotated[Optional[AnimationSlug], BeforeValidator(known_slug)] = None
     sets: int
     reps_or_duration: str  # e.g. "8 reps", "45s hold"
     allocated_seconds: int  # active seconds for one set
@@ -114,6 +115,13 @@ class WorkoutLogCreate(BaseModel):
     elapsed_seconds: int = Field(..., strict=True, ge=1, le=6 * 3600)
     # Sets actually done, keyed by the exercise's "block:index" in the original routine.
     sets_completed: dict[ExerciseId, Annotated[int, Field(strict=True, ge=0, le=50)]] = Field(..., max_length=100)
+
+
+class AnimationGapReport(BaseModel):
+    """Exercises of a saved flow that the app could not illustrate, as "block:index" in the original routine."""
+    model_config = ConfigDict(extra='forbid')
+    flow_id: int
+    exercises: List[ExerciseId] = Field(..., min_length=1, max_length=100)
 
 
 class ActivityCreate(BaseModel):

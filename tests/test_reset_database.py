@@ -47,7 +47,8 @@ class ResetTests(unittest.TestCase):
     def test_reset_keeps_accounts_and_creates_current_tables(self):
         result = self.run_script('--delete', answer='reset\n')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.tables(), {'users', 'flows', 'flow_customizations', 'workout_logs', 'exercise_logs', 'coach_requests'})
+        self.assertEqual(self.tables(), {'users', 'flows', 'flow_customizations', 'workout_logs', 'exercise_logs', 'coach_requests',
+                                         'animation_gaps'})
         self.assertEqual(self.sql('SELECT id, username FROM users'), [(7, 'Owner')])
         self.assertEqual(self.sql('SELECT count(*) FROM flows'), [(0,)])
 

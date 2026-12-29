@@ -39,6 +39,7 @@ A chat message or a generated routine is one request; each can use up to two Ope
 | `coach_requests`      | last 24 hours of AI requests, for usage caps |
 | `workout_logs`        | one row per performed routine: time, completed or stopped early, flow |
 | `exercise_logs`       | what was done in it: sets, active time, body areas |
+| `animation_gaps`      | exercises shown without an illustration, once per user |
 
 Missing tables are created at startup by `create_all` in `api/index.py`, which never alters or drops existing ones;
 there is no migration tool.
@@ -55,6 +56,18 @@ python scripts/reset_database.py --delete
 It uses the connection variables from Vercel or Neon (`DATABASE_URL`, `POSTGRES_URL`, or `PGHOST` and the rest) in the
 shell, `.env.local` or `.env`. Remove `DATABASE_URL` from those files afterwards: the local server uses it too, and
 would work on the live database.
+
+## Missing illustrations
+
+The app never shows an unrelated figure. Exercises it cannot illustrate, including ones entered by hand, are collected in
+`animation_gaps`:
+
+```sh
+python scripts/missing_animations.py                             # most needed first, with form cues
+python scripts/missing_animations.py --clear "Relaxed breathing" # after adding its animation
+```
+
+How to add one: `docs/movement-animations.md` in the frontend repository.
 
 ## From routine to body balance
 

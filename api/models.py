@@ -94,3 +94,17 @@ class CoachRequest(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+
+class AnimationGap(db.Model):
+    """An exercise without a fitting illustration, once per user: the to-do list for new animations."""
+    __tablename__ = 'animation_gaps'
+    __table_args__ = (db.UniqueConstraint('user_id', 'name_key', name='uq_animation_gaps_user_name'),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    name_key = db.Column(db.String(200), nullable=False, index=True)  # lower case, single spaces
+    name = db.Column(db.String(200), nullable=False)
+    animation_slug = db.Column(db.String(80), nullable=True)  # the coach's choice, when the app rejected it
+    notes = db.Column(db.Text, nullable=True)  # form cues: what to draw
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)

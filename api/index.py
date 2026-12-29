@@ -21,10 +21,10 @@ from sqlalchemy.orm import selectinload
 import usage
 import workouts
 from database import normalize_url
-from models import db, User, Flow, FlowCustomization, WorkoutLog
+from models import db, AnimationGap, User, Flow, FlowCustomization, WorkoutLog
 from schemas import (
     CoachChatRequest, CoachWorkoutResponse, CreateFlowRequest, FlowRecordResponse, FlowCustomizationUpdate,
-    ActivityCreate, SaveFlowRequest, WorkoutLogCreate,
+    ActivityCreate, AnimationGapReport, SaveFlowRequest, WorkoutLogCreate,
 )
 from vercel_path import RestoreVercelPath
 
@@ -348,6 +348,46 @@ def log_activity():
     if existing:
         return jsonify(_serialize_workout(existing)), 200
     return _store_workout(workouts.build_activity(user.id, data))
+
+
+@app.route('/api/animation-gaps', methods=['POST'])
+def report_animation_gaps():
+    """Remember exercises the app could not illustrate. Details come from the stored flow, not from the client."""
+    user = _current_user()
+    if not user:
+        return jsonify({'error': 'Unauthorized'}), 401
+    try:
+        data = AnimationGapReport.model_validate(request.get_json(silent=True))
+    except ValidationError as e:
+        return jsonify({'errors': e.errors(include_url=False, include_context=False)}), 422
+    flow = Flow.query.filter_by(id=data.flow_id, user_id=user.id).first()
+    if not flow:
+        return jsonify({'error': 'Flow not found'}), 404
+
+    exercises = {
+        f'{block_index}:{index}': exercise
+        for block_index, block in enumerate(flow.routine_data.get('blocks') or [])
+        for index, exercise in enumerate(block.get('exercises') or [])
+    }
+    known = {key for (key,) in db.session.query(AnimationGap.name_key).filter_by(user_id=user.id)}
+    for exercise_id in data.exercises:
+        exercise = exercises.get(exercise_id)
+        if not exercise:
+            continue
+        name = ' '.join(exercise['name'].split())[:200]
+        key = name.lower()[:200]
+        if not key or key in known:
+            continue
+        known.add(key)
+        db.session.add(AnimationGap(
+            user_id=user.id, name_key=key, name=name, notes=exercise.get('notes'),
+            animation_slug=(exercise.get('animation_slug') or '')[:80] or None,
+        ))
+    try:
+        db.session.commit()
+    except IntegrityError:  # reported twice at once; the next visit reports whatever is still missing
+        db.session.rollback()
+    return '', 204
 
 
 def _store_workout(log: WorkoutLog):
