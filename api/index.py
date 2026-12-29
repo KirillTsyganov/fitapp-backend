@@ -18,9 +18,11 @@ from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 
 import usage
-from models import db, User, Flow, FlowCustomization
+import workouts
+from models import db, User, Flow, FlowCustomization, WorkoutLog
 from schemas import (
     CoachChatRequest, CreateFlowRequest, FlowRecordResponse, FlowCustomizationUpdate,
+    SaveFlowRequest, WorkoutLogCreate,
 )
 from vercel_path import RestoreVercelPath
 
@@ -72,27 +74,7 @@ db.init_app(app)
 
 with app.app_context():
     try:
-        db.create_all()
-        # Inline PostgreSQL migrations — safe to re-run on every cold start. SQLite gets current tables from create_all.
-        if db.engine.dialect.name == 'postgresql':
-            with db.engine.connect() as _conn:
-                _conn.execute(db.text(
-                    'ALTER TABLE pushup_sets ADD COLUMN IF NOT EXISTS client_id VARCHAR(36) UNIQUE'
-                ))
-                # Widen client_id to hold compound round keys ({uuid}_{exercise})
-                _conn.execute(db.text(
-                    'ALTER TABLE pushup_sets ALTER COLUMN client_id TYPE VARCHAR(50)'
-                ))
-                _conn.execute(db.text(
-                    "ALTER TABLE pushup_sets ADD COLUMN IF NOT EXISTS exercise_type VARCHAR(50) NOT NULL DEFAULT 'pushups'"
-                ))
-                _conn.execute(db.text(
-                    'ALTER TABLE workout_sessions ADD COLUMN IF NOT EXISTS target_rounds INTEGER'
-                ))
-                _conn.execute(db.text(
-                    'ALTER TABLE workout_sessions ADD COLUMN IF NOT EXISTS reps_per_exercise INTEGER'
-                ))
-                _conn.commit()
+        db.create_all()  # adds missing tables; it never alters existing ones
     except Exception as _startup_err:  # noqa: BLE001
         print(f'[startup] DB init error (non-fatal): {_startup_err}', file=sys.stderr)
 
@@ -296,16 +278,81 @@ def coach_create_flow():
     except coach_engine.CoachError as exc:
         return jsonify({'error': str(exc)}), 502
 
+    return _store_flow(user, result)
+
+
+def _store_flow(user: User, routine):
     flow = Flow(
         user_id=user.id,
-        name=result.flow_name[:120],
-        target_focus=result.target_focus[:120],
-        duration_minutes=data.target_duration_minutes,
-        routine_data=result.model_dump(mode='json'),
+        name=routine.flow_name[:120],
+        target_focus=routine.target_focus[:120],
+        duration_minutes=routine.estimated_total_minutes,  # computed from the timeline, not the request
+        routine_data=routine.model_dump(mode='json'),
     )
     db.session.add(flow)
     db.session.commit()
     return jsonify(_serialize_coach_flow(flow)), 201
+
+
+@app.route('/api/coach/flows', methods=['POST'])
+def coach_save_flow():
+    """Save the routine from a chat reply as it is. No AI call, so it does not count against the usage caps."""
+    user = _current_user()
+    if not user:
+        return jsonify({'error': 'Unauthorized'}), 401
+    try:
+        routine = SaveFlowRequest.model_validate(request.get_json(silent=True)).routine
+    except ValidationError as e:
+        return jsonify({'errors': e.errors(include_url=False, include_context=False)}), 422
+
+    from coach import rules
+    if rules.saved_routine_violations(routine):
+        return jsonify({'error': 'This routine cannot be saved. Ask the coach for a new one.'}), 422
+    routine.estimated_total_minutes = rules.total_minutes(routine)
+    return _store_flow(user, routine)
+
+
+@app.route('/api/workouts', methods=['POST'])
+def log_workout():
+    """Record a performed routine. Repeating a client_id returns the first record."""
+    user = _current_user()
+    if not user:
+        return jsonify({'error': 'Unauthorized'}), 401
+    try:
+        data = WorkoutLogCreate.model_validate(request.get_json(silent=True))
+    except ValidationError as e:
+        return jsonify({'errors': e.errors(include_url=False, include_context=False)}), 422
+
+    user_id = user.id
+    existing = WorkoutLog.query.filter_by(user_id=user_id, client_id=data.client_id).first()
+    if existing:
+        return jsonify(_serialize_workout(existing)), 200
+    flow = Flow.query.filter_by(id=data.flow_id, user_id=user_id).first()
+    if not flow:
+        return jsonify({'error': 'Flow not found'}), 404
+    log = workouts.build_log(flow, data)
+    if log is None:
+        return jsonify({'error': 'No completed sets to record'}), 422
+    db.session.add(log)
+    try:
+        db.session.commit()
+    except IntegrityError:  # the same workout arrived twice at once
+        db.session.rollback()
+        log = WorkoutLog.query.filter_by(user_id=user_id, client_id=data.client_id).one()
+        return jsonify(_serialize_workout(log)), 200
+    return jsonify(_serialize_workout(log)), 201
+
+
+def _serialize_workout(log: WorkoutLog):
+    return {
+        'id': log.id,
+        'flow_id': log.flow_id,
+        'name': log.name,
+        'completed': log.completed,
+        'elapsed_seconds': log.elapsed_seconds,
+        'performed_at': log.performed_at.isoformat() + 'Z',
+        'areas': sorted({area for e in log.exercises for area in e.primary_areas}),
+    }
 
 
 @app.route('/api/coach/flows', methods=['GET'])

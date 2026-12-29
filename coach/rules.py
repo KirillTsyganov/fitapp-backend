@@ -9,9 +9,13 @@ HEAVY_PRESS_MIN_RPE = 7
 HIGH_VOLUME_MIN_SETS = 3
 SHORT_REST_HOURS = 12
 SAME_FOCUS_WINDOW_HOURS = 24
-FLOW_TIME_TOLERANCE_PERCENT = 15
-FLOW_TIME_MIN_TOLERANCE_SECONDS = 60
-FLOW_TIME_MAX_TOLERANCE_SECONDS = 120
+# The requested time is a guide: only a routine that clearly misses it is sent back.
+FLOW_TIME_TOLERANCE_PERCENT = 25
+FLOW_TIME_MIN_TOLERANCE_SECONDS = 120
+FLOW_TIME_MAX_TOLERANCE_SECONDS = 600
+MAX_ROUTINE_SECONDS = 2 * 3600
+MAX_EXERCISES = 20
+MAX_SETS = 50
 # Setup time added at every change of exercise; the frontend runner (utils/flowSteps.js) must use the same value.
 TRANSITION_BUFFER_SECONDS = 5
 
@@ -37,15 +41,17 @@ def pre_generation_constraints(snapshot: UserSnapshot, target_focus: str | None 
         constraints.append(
             f"Flagged joint '{joint}': no loaded end-range work through it; use regressions and controlled mobility."
         )
-    for pattern, status in snapshot.fatigue.items():
-        if status == 'high':
+    for area, load in snapshot.areas.items():
+        if load.fatigue == 'high':
+            name = area.replace('_', ' ')
             constraints.append(
-                f"{pattern} fatigue is HIGH over the last 72h: no heavy or high-volume {pattern} work today."
+                f'{name}: trained hard in the last 48h ({load.strength_sets_48h:g} sets). No heavy or high-volume '
+                f'{name} work today; other areas or light mobility are fine.'
             )
-    hours = snapshot.hours_since_last_session
+    hours = snapshot.hours_since_last_strength
     if hours is not None and hours < SHORT_REST_HOURS:
         constraints.append(
-            f"Last session was {hours:.0f}h ago: keep today low intensity (mobility, yoga, light technique work)."
+            f'Last strength work was {hours:.0f}h ago: keep the next routine low intensity (mobility, yoga, light technique work).'
         )
     if target_focus:
         wanted = target_focus.lower()
@@ -86,6 +92,10 @@ def total_seconds(response: CoachWorkoutResponse) -> int:
     return total
 
 
+def total_minutes(response: CoachWorkoutResponse) -> int:
+    return max(1, round(total_seconds(response) / 60))
+
+
 def _exercise_violations(response: CoachWorkoutResponse) -> list[str]:
     violations = []
     heavy_press_seen = None
@@ -104,6 +114,8 @@ def _exercise_violations(response: CoachWorkoutResponse) -> list[str]:
                 violations.append(f"'{ex.name}': reps_or_duration must include a number of reps or seconds.")
             if not ex.allocated_seconds or ex.allocated_seconds < 1:
                 violations.append(f"'{ex.name}': allocated_seconds is required (active seconds for one set).")
+            if not ex.primary_areas:
+                violations.append(f"'{ex.name}': primary_areas needs at least one body area.")
             if ex.rpe is None:
                 violations.append(f"'{ex.name}': rpe is required.")
 
@@ -133,7 +145,19 @@ def validate_workout(response: CoachWorkoutResponse) -> list[str]:
     return _exercise_violations(response)
 
 
-def validate_flow(response: CoachWorkoutResponse, target_minutes: int) -> list[str]:
+def saved_routine_violations(response: CoachWorkoutResponse) -> list[str]:
+    """A routine sent back by the client: same rules as chat, plus size limits, because it is not trusted."""
+    exercises = [ex for block in response.blocks or [] for ex in block.exercises]
+    if not exercises or not response.flow_name.strip() or not response.target_focus.strip():
+        return ['A routine needs a name, a focus and at least one exercise.']
+    if len(exercises) > MAX_EXERCISES or any(ex.sets > MAX_SETS for ex in exercises):
+        return ['The routine is too large.']
+    if total_seconds(response) > MAX_ROUTINE_SECONDS:
+        return ['The routine is too long.']
+    return _exercise_violations(response)
+
+
+def validate_flow(response: CoachWorkoutResponse, target_minutes: int | None = None) -> list[str]:
     """Flows never defer to a diagnostic question; blocks, exercises and time bounds must pass."""
     if response.diagnostic_needed:
         return ['diagnostic_needed must be false for flows: assume baseline readiness and return all blocks.']
@@ -148,6 +172,8 @@ def validate_flow(response: CoachWorkoutResponse, target_minutes: int) -> list[s
         if not ex.rest_seconds:
             violations.append(f"'{ex.name}': rest_seconds is required (only the final exercise may omit it).")
 
+    if target_minutes is None:
+        return violations
     target_seconds = target_minutes * 60
     tolerance = min(
         FLOW_TIME_MAX_TOLERANCE_SECONDS,
@@ -158,7 +184,7 @@ def validate_flow(response: CoachWorkoutResponse, target_minutes: int) -> list[s
         violations.append(
             f'Computed session time is {total}s ({total / 60:.1f} min): sum of sets x allocated_seconds, '
             f'rest_seconds after every set except the last, and {TRANSITION_BUFFER_SECONDS}s per exercise change. '
-            f'It must be within {tolerance}s of {target_seconds}s for a {target_minutes}-minute flow. '
+            f'The user has about {target_minutes} minutes, so aim for {target_seconds - tolerance}-{target_seconds + tolerance}s. '
             'Adjust sets, allocated_seconds or rest_seconds, or remove an exercise.'
         )
     return violations

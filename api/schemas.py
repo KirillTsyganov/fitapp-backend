@@ -2,13 +2,20 @@ import re
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from typing import Annotated, Optional, List, Literal
 
+from body_areas import BodyArea
+
+MIN_MINUTES, MAX_MINUTES = 5, 90
+
 # ----------------------------------------------------
 # COACH SCHEMAS
 # ----------------------------------------------------
 class ExerciseItem(BaseModel):
     name: str
-    modality: Literal["weights", "calisthenics", "mobility", "yoga"]
+    modality: Literal["weights", "calisthenics", "mobility", "yoga", "cardio"]
     target_pattern: str  # e.g. "hip_hinge", "knee_flexion", "active_mobility"
+    # What the exercise trains; Optional so flows saved before these fields existed still load.
+    primary_areas: Optional[List[BodyArea]] = None
+    secondary_areas: Optional[List[BodyArea]] = None
     # Movement archetype for the frontend pose library; Optional so flows saved before this field existed still load.
     animation_slug: Optional[str] = None
     sets: int
@@ -50,17 +57,22 @@ class CoachChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=2000)
     history: List[ChatTurn] = Field(default_factory=list, max_length=12)
     available_equipment: Optional[List[str]] = None
-    target_duration_minutes: Optional[int] = Field(None, ge=5, le=45)
+    target_duration_minutes: Optional[int] = Field(None, ge=MIN_MINUTES, le=MAX_MINUTES)
     structure_preference: Optional[Literal["linear", "circuit"]] = None
     context_overrides: Optional[dict] = None
 
 class CreateFlowRequest(BaseModel):
     history: List[ChatTurn] = Field(default_factory=list, max_length=12)
     target_focus: str = Field(..., min_length=2, max_length=120)  # e.g. "hamstrings", "shoulder mobility"
-    target_duration_minutes: int = Field(20, ge=5, le=45)  # 20 is only the fallback when omitted
+    # A guide, not an exact bracket; when omitted the coach picks a length from the conversation and history.
+    target_duration_minutes: Optional[int] = Field(None, ge=MIN_MINUTES, le=MAX_MINUTES)
     available_equipment: Optional[List[str]] = None
     structure_preference: Optional[Literal["linear", "circuit"]] = None
     context_overrides: Optional[dict] = None
+
+class SaveFlowRequest(BaseModel):
+    """Keep a routine the coach already wrote in chat, without generating another one."""
+    routine: CoachWorkoutResponse
 
 class ExerciseCustomization(BaseModel):
     model_config = ConfigDict(extra='forbid')
@@ -97,6 +109,15 @@ class FlowCustomizationData(BaseModel):
 
 class FlowCustomizationUpdate(FlowCustomizationData):
     version: int = Field(..., strict=True, ge=0)
+
+
+class WorkoutLogCreate(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    client_id: str = Field(..., min_length=8, max_length=36)
+    flow_id: int
+    elapsed_seconds: int = Field(..., strict=True, ge=1, le=6 * 3600)
+    # Sets actually done, keyed by the exercise's "block:index" in the original routine.
+    sets_completed: dict[ExerciseId, Annotated[int, Field(strict=True, ge=0, le=50)]] = Field(..., max_length=100)
 
 
 class FlowRecordResponse(BaseModel):

@@ -31,7 +31,7 @@ class ChatModeTests(unittest.TestCase):
     def test_chat_examples_link_a_routine_except_when_off_topic(self):
         replies = [CoachWorkoutResponse.model_validate_json(m['content'])
                    for m in prompts.CHAT_FEW_SHOT_MESSAGES if m['role'] == 'assistant']
-        self.assertEqual([bool(r.target_focus) for r in replies], [True, True, False])
+        self.assertEqual([bool(r.target_focus) for r in replies], [True, True, True, False])
         self.assertTrue(all(r.blocks is None and not r.diagnostic_needed for r in replies))
 
 

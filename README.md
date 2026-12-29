@@ -37,9 +37,18 @@ A chat message or a generated routine is one request; each can use up to two Ope
 | `flows`               | AI-generated routines (original, unmodified) |
 | `flow_customizations` | user order and exercise edits per flow       |
 | `coach_requests`      | last 24 hours of AI requests, for usage caps |
-| `workout_sessions`    | history from the retired tracker, read-only  |
-| `pushup_sets`         | retired tracker sets; feeds coach context    |
+| `workout_logs`        | one row per performed routine: time, completed or stopped early, flow |
+| `exercise_logs`       | what was done in it: sets, active time, body areas |
 
-Existing databases also keep an unused `user_settings` table.
+Missing tables are created at startup by `create_all` in `api/index.py`, which never alters existing ones; there is
+no migration tool. Older databases also keep unused `workout_sessions`, `pushup_sets` and `user_settings` tables.
 
-Tables are created and altered inline at startup in `api/index.py`; there is no migration tool.
+## From routine to body balance
+
+1. The coach tags every exercise with primary and secondary areas from `api/body_areas.py`.
+2. `POST /api/workouts` copies the exercises that were really done, with areas and time, into the log tables. Older
+   routines without areas get a best guess from the exercise name.
+3. `coach/memory.py` summarizes the last 28 days (time, usual session length, sets per area, areas getting little
+   attention) and gives that to the coach on every request.
+
+`OPENAI_MODEL` defaults to `gpt-6.1-terra`.

@@ -71,7 +71,7 @@ def _build_context_message(
         '',
         '## Session parameters',
         f"- Available equipment: {', '.join(equipment) or 'not specified (assume bodyweight only)'}",
-        f'- Target duration: {duration_minutes} minutes' if duration_minutes else '- Target duration: not specified',
+        f'- Time available: about {duration_minutes} minutes' if duration_minutes else '- Time available: not specified',
         f'- Preferred structure: {structure}' if structure else '- Preferred structure: not specified (you choose)',
     ]
     return '\n'.join(parts)
@@ -128,19 +128,23 @@ def _generate(
 
 
 def chat(user_id: int, req: CoachChatRequest) -> CoachWorkoutResponse:
-    return _generate(
+    result = _generate(
         user_id, req.message, req.available_equipment, req.target_duration_minutes, req.context_overrides,
         validate=rules.validate_workout,
         structure=req.structure_preference,
         history=req.history,
     )
+    if result.blocks:
+        result.estimated_total_minutes = rules.total_minutes(result)
+    return result
 
 
 def generate_flow(user_id: int, req: CreateFlowRequest) -> CoachWorkoutResponse:
     target_focus = ' '.join(req.target_focus.split())
     result = _generate(
         user_id,
-        f'Create a {req.target_duration_minutes}-minute flow targeting: {target_focus}.',
+        f'Create a flow targeting: {target_focus}.'
+        + (f' I have about {req.target_duration_minutes} minutes.' if req.target_duration_minutes else ''),
         req.available_equipment,
         req.target_duration_minutes,
         req.context_overrides,
@@ -151,5 +155,5 @@ def generate_flow(user_id: int, req: CreateFlowRequest) -> CoachWorkoutResponse:
         history=req.history,
     )
     # The runner plays exactly this timeline, so report it rather than the model's own estimate.
-    result.estimated_total_minutes = round(rules.total_seconds(result) / 60)
+    result.estimated_total_minutes = rules.total_minutes(result)
     return result

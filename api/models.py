@@ -12,36 +12,6 @@ class User(db.Model):
     email = db.Column(db.String(120), unique=True, nullable=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
-    # Relationships
-    sessions = db.relationship('WorkoutSession', backref='user', lazy=True)
-
-
-# WorkoutSession and PushupSet are history from the retired circuit tracker: no endpoint writes them,
-# but coach/memory.py still reads them for training context.
-class WorkoutSession(db.Model):
-    __tablename__ = 'workout_sessions'
-
-    id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
-    target_pushups = db.Column(db.Integer, nullable=False)
-    target_rounds = db.Column(db.Integer, nullable=True)
-    reps_per_exercise = db.Column(db.Integer, nullable=True)
-    is_completed = db.Column(db.Boolean, default=False, nullable=False)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
-
-    # Relationships
-    sets = db.relationship('PushupSet', backref='session', lazy=True)
-
-
-class PushupSet(db.Model):
-    __tablename__ = 'pushup_sets'
-
-    id = db.Column(db.Integer, primary_key=True)
-    session_id = db.Column(db.Integer, db.ForeignKey('workout_sessions.id'), nullable=False)
-    reps = db.Column(db.Integer, nullable=False)
-    exercise_type = db.Column(db.String(50), nullable=False, server_default='pushups')
-    client_id = db.Column(db.String(50), unique=True, nullable=True, index=True)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
 class Flow(db.Model):
@@ -73,6 +43,48 @@ class FlowCustomization(db.Model):
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
     flow = db.relationship('Flow', back_populates='customization')
+
+
+class WorkoutLog(db.Model):
+    """One performed routine, finished or stopped early: the link between a flow and how the body is tracking."""
+    __tablename__ = 'workout_logs'
+    # client_id makes retries of the same workout harmless.
+    __table_args__ = (db.UniqueConstraint('user_id', 'client_id', name='uq_workout_logs_user_client'),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
+    # Null once the flow is deleted, or for training done without a flow; the history itself stays.
+    flow_id = db.Column(db.Integer, db.ForeignKey('flows.id', ondelete='SET NULL'), nullable=True, index=True)
+    client_id = db.Column(db.String(36), nullable=False)
+    name = db.Column(db.String(120), nullable=False)
+    completed = db.Column(db.Boolean, nullable=False)  # every planned set was done
+    planned_seconds = db.Column(db.Integer, nullable=False)  # work plus rest, approximate
+    elapsed_seconds = db.Column(db.Integer, nullable=False)  # real time spent, without pauses or skipped parts
+    performed_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+    flow = db.relationship('Flow', backref=db.backref('workout_logs', lazy=True))
+    exercises = db.relationship(
+        'ExerciseLog', back_populates='workout', cascade='all, delete-orphan', order_by='ExerciseLog.position',
+    )
+
+
+class ExerciseLog(db.Model):
+    """What was done, copied from the routine so later edits or deletion do not rewrite history."""
+    __tablename__ = 'exercise_logs'
+
+    id = db.Column(db.Integer, primary_key=True)
+    workout_id = db.Column(db.Integer, db.ForeignKey('workout_logs.id', ondelete='CASCADE'), nullable=False, index=True)
+    position = db.Column(db.Integer, nullable=False)
+    name = db.Column(db.String(200), nullable=False)
+    modality = db.Column(db.String(20), nullable=False)
+    primary_areas = db.Column(db.JSON, nullable=False)  # values from body_areas.BODY_AREAS
+    secondary_areas = db.Column(db.JSON, nullable=False)
+    sets_planned = db.Column(db.Integer, nullable=False)
+    sets_completed = db.Column(db.Integer, nullable=False)
+    active_seconds = db.Column(db.Integer, nullable=False)
+    rpe = db.Column(db.Integer, nullable=True)
+
+    workout = db.relationship('WorkoutLog', back_populates='exercises')
 
 
 class CoachRequest(db.Model):

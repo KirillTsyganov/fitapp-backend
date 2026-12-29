@@ -2,6 +2,7 @@
 import os
 import sys
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from pydantic import ValidationError
@@ -23,12 +24,12 @@ class CoachHistoryTests(unittest.TestCase):
             {'role': 'user', 'content': 'My shoulder hurts'},
             {'role': 'assistant', 'content': 'How much time do you have?'},
         ])
-        snapshot = memory.UserSnapshot({}, {}, {}, 0, None)
+        snapshot = memory.UserSnapshot()
         captured = []
 
         def parse(_client, messages, timeout):
             captured.extend(messages)
-            return object()
+            return SimpleNamespace(blocks=None)
 
         with patch.object(engine.memory, 'get_user_snapshot', return_value=snapshot), \
              patch.object(engine, '_build_context_message', return_value='context'), \
@@ -43,10 +44,7 @@ class CoachHistoryTests(unittest.TestCase):
         ])
 
     def test_generated_flows_are_not_presented_as_completed(self):
-        volume = {pattern: 0 for pattern in memory.PATTERNS}
-        fatigue = {pattern: 'low' for pattern in memory.PATTERNS}
-        snapshot = memory.UserSnapshot(volume, volume.copy(), fatigue, 0, None)
-        context = memory.format_context(snapshot)
+        context = memory.format_context(memory.UserSnapshot())
         self.assertIn('not necessarily performed', context)
         self.assertIn('Recently generated flows', context)
 

@@ -12,7 +12,8 @@ from schemas import CoachWorkoutResponse, ExerciseItem, WorkoutBlock  # noqa: E4
 def ex(name, sets=1, allocated=40, rest=20, **kw):
     return ExerciseItem(
         name=name, modality='calisthenics', target_pattern='push', sets=sets,
-        reps_or_duration='10 reps', allocated_seconds=allocated, rpe=6, rest_seconds=rest, **kw,
+        reps_or_duration='10 reps', allocated_seconds=allocated, rpe=6, rest_seconds=rest,
+        **{'primary_areas': ['chest'], **kw},
     )
 
 
@@ -63,6 +64,17 @@ class ValidationTests(unittest.TestCase):
         r = flow([WorkoutBlock(block_name='Prep / Dynamic Flow', exercises=[ex('A', sets=8, allocated=60, rest=90)])])
         self.assertEqual(rules.total_seconds(r), 8 * 60 + 7 * 90)
         self.assertEqual(rules.validate_flow(r, 18), [])
+
+    def test_time_is_a_guide_not_a_bracket(self):
+        r = flow([WorkoutBlock(block_name='Prep / Dynamic Flow', exercises=[ex('A', sets=8, allocated=60, rest=90)])])
+        for minutes in (15, 18, 23):  # the routine is 18.5 minutes
+            self.assertEqual(rules.validate_flow(r, minutes), [])
+        self.assertTrue(rules.validate_flow(r, 40))
+        self.assertEqual(rules.validate_flow(r), [])
+
+    def test_exercises_must_name_a_body_area(self):
+        r = flow([WorkoutBlock(block_name='Prep / Dynamic Flow', exercises=[ex('A', primary_areas=[])])])
+        self.assertTrue(any('primary_areas' in v for v in rules.validate_workout(r)))
 
     def test_only_the_final_exercise_may_omit_rest(self):
         r = flow([WorkoutBlock(block_name='Prep / Dynamic Flow', exercises=[ex('A', rest=None), ex('B', rest=None)])])
