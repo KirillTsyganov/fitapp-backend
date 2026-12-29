@@ -48,7 +48,8 @@ no migration tool. Older databases also keep unused `workout_sessions`, `pushup_
 1. The coach tags every exercise with primary and secondary areas from `api/body_areas.py`.
 2. `POST /api/workouts` copies the exercises that were really done, with areas and time, into the log tables. Older
    routines without areas get a best guess from the exercise name.
+   `POST /api/activities` adds training done outside the app, with sets estimated from minutes.
 3. `coach/memory.py` summarizes the last 28 days (time, usual session length, sets per area, areas getting little
-   attention) and gives that to the coach on every request.
+   attention) and gives that to the coach on every request. The Body page shows the same summary through `GET /api/body`.
 
 `OPENAI_MODEL` defaults to `gpt-6.1-terra`.

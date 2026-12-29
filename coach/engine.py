@@ -112,6 +112,7 @@ def _generate(
             logger.warning('No time left for a corrective coach attempt')
             break
         response = _parse(client, messages, min(OPENAI_TIMEOUT_SECONDS, remaining))
+        rules.fill_missing_rest(response)
         violations = validate(response)
         if not violations:
             return response

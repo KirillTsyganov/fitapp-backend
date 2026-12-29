@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from statistics import median
 
+from sqlalchemy.orm import selectinload
+
 from body_areas import BODY_AREAS
 from models import Flow, WorkoutLog
 
@@ -165,13 +167,19 @@ def summarize(workouts: list[WorkoutLog], now: datetime) -> UserSnapshot:
     return snapshot
 
 
-def get_user_snapshot(user_id: int, overrides: dict | None = None) -> UserSnapshot:
-    """Must be called inside a Flask app context."""
-    now = datetime.utcnow()
-    workouts = WorkoutLog.query.filter(
+def get_training_summary(user_id: int, now: datetime | None = None) -> UserSnapshot:
+    """The user's logged training only; also shown on the Body page. Needs a Flask app context."""
+    now = now or datetime.utcnow()
+    workouts = WorkoutLog.query.options(selectinload(WorkoutLog.exercises)).filter(
         WorkoutLog.user_id == user_id, WorkoutLog.performed_at >= now - timedelta(days=HISTORY_DAYS),
     ).all()
-    snapshot = summarize(workouts, now)
+    return summarize(workouts, now)
+
+
+def get_user_snapshot(user_id: int, overrides: dict | None = None) -> UserSnapshot:
+    """Training summary plus everything else the coach should know."""
+    now = datetime.utcnow()
+    snapshot = get_training_summary(user_id, now)
     overrides = overrides or {}
     snapshot.flagged_joints = clean_list(overrides.get('flagged_joints'))
     snapshot.skill_goals = clean_list(overrides.get('skill_goals'))
@@ -185,7 +193,7 @@ def _label(area: str) -> str:
 
 def format_context(snapshot: UserSnapshot) -> str:
     """Concise markdown block for prompt injection."""
-    lines = ['## User context', '### Training done in this app']
+    lines = ['## User context', '### Logged training']
     if not snapshot.workouts_28d:
         lines.append(f'- No workouts logged in the last {HISTORY_DAYS} days, so body balance and usual session length are unknown.')
     else:
@@ -211,7 +219,7 @@ def format_context(snapshot: UserSnapshot) -> str:
         else:
             lines.append('- No area stands out as neglected.')
     lines += [
-        '- Training outside the app (running, sport, gym) is not logged; rely on what the user says about it.',
+        '- Training outside the app (running, sport, gym) is included only if the user logged it; its sets are estimated from minutes.',
         '',
         f"- Flagged joints: {', '.join(snapshot.flagged_joints) or 'none reported'}",
         f"- Skill goals: {', '.join(snapshot.skill_goals) or 'none reported'}",

@@ -15,6 +15,7 @@ FLOW_TIME_MIN_TOLERANCE_SECONDS = 120
 FLOW_TIME_MAX_TOLERANCE_SECONDS = 600
 MAX_ROUTINE_SECONDS = 2 * 3600
 MAX_EXERCISES = 20
+DEFAULT_REST_SECONDS = 15
 MAX_SETS = 50
 # Setup time added at every change of exercise; the frontend runner (utils/flowSteps.js) must use the same value.
 TRANSITION_BUFFER_SECONDS = 5
@@ -78,6 +79,14 @@ def station_sequence(response: CoachWorkoutResponse) -> list:
     return sequence
 
 
+def fill_missing_rest(response: CoachWorkoutResponse) -> None:
+    """A forgotten rest is not worth a second AI call; the final set never uses its rest anyway."""
+    for block in response.blocks or []:
+        for ex in block.exercises:
+            if not ex.rest_seconds:
+                ex.rest_seconds = DEFAULT_REST_SECONDS
+
+
 def total_seconds(response: CoachWorkoutResponse) -> int:
     """Work time plus rest after every set but the last, plus a buffer at each exercise change."""
     sequence = station_sequence(response)
@@ -96,7 +105,7 @@ def total_minutes(response: CoachWorkoutResponse) -> int:
     return max(1, round(total_seconds(response) / 60))
 
 
-def _exercise_violations(response: CoachWorkoutResponse) -> list[str]:
+def _exercise_violations(response: CoachWorkoutResponse, require_rpe: bool = True) -> list[str]:
     violations = []
     heavy_press_seen = None
     for block in response.blocks:
@@ -114,9 +123,9 @@ def _exercise_violations(response: CoachWorkoutResponse) -> list[str]:
                 violations.append(f"'{ex.name}': reps_or_duration must include a number of reps or seconds.")
             if not ex.allocated_seconds or ex.allocated_seconds < 1:
                 violations.append(f"'{ex.name}': allocated_seconds is required (active seconds for one set).")
-            if not ex.primary_areas:
+            if not ex.primary_areas and not (ex.modality == 'yoga' and ex.primary_areas is not None):  # breathing
                 violations.append(f"'{ex.name}': primary_areas needs at least one body area.")
-            if ex.rpe is None:
+            if ex.rpe is None and require_rpe:
                 violations.append(f"'{ex.name}': rpe is required.")
 
             if (
@@ -146,7 +155,7 @@ def validate_workout(response: CoachWorkoutResponse) -> list[str]:
 
 
 def saved_routine_violations(response: CoachWorkoutResponse) -> list[str]:
-    """A routine sent back by the client: same rules as chat, plus size limits, because it is not trusted."""
+    """A routine sent by the client, from chat or entered by hand: chat rules (effort is optional) plus size limits."""
     exercises = [ex for block in response.blocks or [] for ex in block.exercises]
     if not exercises or not response.flow_name.strip() or not response.target_focus.strip():
         return ['A routine needs a name, a focus and at least one exercise.']
@@ -154,7 +163,7 @@ def saved_routine_violations(response: CoachWorkoutResponse) -> list[str]:
         return ['The routine is too large.']
     if total_seconds(response) > MAX_ROUTINE_SECONDS:
         return ['The routine is too long.']
-    return _exercise_violations(response)
+    return _exercise_violations(response, require_rpe=False)
 
 
 def validate_flow(response: CoachWorkoutResponse, target_minutes: int | None = None) -> list[str]:

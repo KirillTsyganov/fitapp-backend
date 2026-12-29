@@ -123,6 +123,51 @@ class WorkoutTests(unittest.TestCase):
         self.assertIn('quads: trained hard', constraints)
         self.assertNotIn('hips', constraints)
 
+    def activity(self, headers=None, **changes):
+        body = {'client_id': 'activity-01', 'name': 'Running', 'modality': 'cardio', 'minutes': 40,
+                'primary_areas': ['quads', 'calves'], 'secondary_areas': ['glutes', 'quads']}
+        return self.client.post('/api/activities', json={**body, **changes}, headers=headers or self.owner)
+
+    def test_outside_training_counts_towards_balance(self):
+        when = (datetime.utcnow() - timedelta(days=3)).isoformat() + 'Z'
+        self.assertEqual(self.activity(performed_at=when).status_code, 201)
+        self.assertEqual(self.activity().status_code, 200)  # a retry
+        log = WorkoutLog.query.one()
+        self.assertIsNone(log.flow_id)
+        self.assertEqual((datetime.utcnow() - log.performed_at).days, 3)
+        body = self.client.get('/api/body', headers=self.owner).json
+        areas = {a['area']: a for a in body['areas']}
+        self.assertEqual((body['workouts_7d'], body['minutes_28d'], body['kind_minutes_28d']), (1, 40, {'cardio': 40}))
+        self.assertEqual((areas['calves']['sets_7d'], areas['calves']['days_since'], areas['glutes']['sets_7d']), (8, 3, 4))
+        self.assertEqual(areas['calves']['fatigue'], 'low')
+        self.assertFalse(body['balance_known'])
+        self.assertEqual(self.client.get('/api/body', headers=self.other).json['recent'], [])
+
+    def test_invalid_activities_are_rejected(self):
+        future = (datetime.utcnow() + timedelta(days=2)).isoformat() + 'Z'
+        for changes in ({'minutes': 0}, {'primary_areas': []}, {'primary_areas': ['tail']}, {'name': '  '},
+                        {'performed_at': future}, {'performed_at': '2026-01-01T10:00:00'}, {'modality': 'chess'}):
+            self.assertEqual(self.activity(**changes).status_code, 422, changes)
+        self.assertEqual(self.client.post('/api/activities', json={}).status_code, 401)
+        self.assertEqual(self.client.get('/api/body').status_code, 401)
+        self.assertEqual(WorkoutLog.query.count(), 0)
+
+    def test_only_the_owner_can_delete_an_entry(self):
+        workout_id = self.activity().json['id']
+        url = f'/api/workouts/{workout_id}'
+        self.assertEqual(self.client.delete(url, headers=self.other).status_code, 404)
+        self.assertEqual(self.client.delete(url, headers=self.owner).status_code, 204)
+        self.assertEqual((WorkoutLog.query.count(), ExerciseLog.query.count()), (0, 0))
+
+    def test_a_single_exercise_can_be_saved_and_tracked(self):
+        item = exercise('Pull-Up', 3, ['upper_back'], rpe=None)
+        response = self.save({'flow_name': 'Pull-Up', 'target_focus': 'Upper back', 'estimated_total_minutes': 0, 'message': '',
+                              'diagnostic_needed': False, 'blocks': [{'block_name': 'Primary Skill / Strength',
+                                                                     'structure': 'linear', 'exercises': [item]}]})
+        self.assertEqual(response.status_code, 201, response.json)
+        logged = self.post(flow_id=response.json['id'], sets_completed={'0:0': 3})
+        self.assertEqual(logged.json['areas'], ['upper_back'])
+
     def save(self, routine, headers=None):
         return self.client.post('/api/coach/flows', json={'routine': routine}, headers=headers or self.owner)
 

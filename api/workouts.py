@@ -1,8 +1,13 @@
 """Turns a performed routine into history: which exercises were done, for how long, and which body areas they trained."""
+from datetime import datetime, timezone
+
 from body_areas import BODY_AREAS, infer_areas
 from models import ExerciseLog, Flow, WorkoutLog
-from schemas import WorkoutLogCreate
+from schemas import ActivityCreate, WorkoutLogCreate
 
+# Training outside the app is entered in minutes; this puts it on the same scale as sets. A rough estimate.
+MINUTES_PER_SET = 5
+MAX_ESTIMATED_SETS = 12
 LEGACY_SET_SECONDS = 30  # routines saved before allocated_seconds existed
 
 
@@ -31,7 +36,7 @@ def build_log(flow: Flow, data: WorkoutLogCreate) -> WorkoutLog | None:
         if not done:
             continue
         primary, secondary = exercise.get('primary_areas'), exercise.get('secondary_areas')
-        if not primary:
+        if primary is None:
             primary, secondary = infer_areas(exercise.get('name'), exercise.get('target_pattern'))
         primary = [a for a in dict.fromkeys(primary) if a in BODY_AREAS]
         exercises.append(ExerciseLog(
@@ -50,4 +55,22 @@ def build_log(flow: Flow, data: WorkoutLogCreate) -> WorkoutLog | None:
     return WorkoutLog(
         user_id=flow.user_id, flow_id=flow.id, client_id=data.client_id, name=flow.name, completed=all_done,
         planned_seconds=planned_seconds, elapsed_seconds=data.elapsed_seconds, exercises=exercises,
+    )
+
+
+def build_activity(user_id: int, data: ActivityCreate) -> WorkoutLog:
+    """Training done outside the app, such as a run or a gym session."""
+    seconds = data.minutes * 60
+    sets = data.sets or min(MAX_ESTIMATED_SETS, max(1, round(data.minutes / MINUTES_PER_SET)))
+    primary = list(dict.fromkeys(data.primary_areas))
+    performed_at = data.performed_at or datetime.now(timezone.utc)
+    return WorkoutLog(
+        user_id=user_id, flow_id=None, client_id=data.client_id, name=data.name, completed=True,
+        planned_seconds=seconds, elapsed_seconds=seconds,
+        performed_at=performed_at.astimezone(timezone.utc).replace(tzinfo=None),
+        exercises=[ExerciseLog(
+            position=0, name=data.name, modality=data.modality, primary_areas=primary,
+            secondary_areas=[a for a in dict.fromkeys(data.secondary_areas) if a not in primary],
+            sets_planned=sets, sets_completed=sets, active_seconds=seconds,
+        )],
     )

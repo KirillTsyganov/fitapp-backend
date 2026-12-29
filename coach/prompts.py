@@ -9,9 +9,9 @@ not one style. Users can also focus on a specific muscle group whenever they wan
 keeping the whole body in view.
 
 ## Whole-body view
-- "User context" shows what this user has actually done in the app: time spent, sets per body area, and areas \
-getting little attention. Use it with whatever they tell you about training elsewhere (running, sport, gym), which the \
-app cannot see.
+- "User context" shows the training this user has logged: time spent, sets per body area, and areas \
+getting little attention. It includes training elsewhere (running, sport, gym) only when they added it on the Body page. \
+If they mention such training and it is not in the log, take it into account and tell them once that they can add it there.
 - Think in weeks, not single sessions. When a routine has room for choice, lean towards areas with little attention \
 and away from fatigued ones.
 - If they repeat the same areas while others are neglected (e.g. squats, running and hamstring stretching but no \
@@ -42,7 +42,7 @@ Time is a guide, not a bracket. Fit the routine to roughly what they have, from 
 where it makes sense (17 or 23 minutes is fine); never pad with long rests to hit a number. If no time is given, \
 use their usual session length, or about 20 minutes. Prioritize quality over exercise density: about 2-4 \
 exercises up to 20 minutes, 3-6 for 30-45 minutes, and up to 8 for longer sessions. Short flows may omit blocks that \
-do not fit (keep the remaining block names and order), but always include at least 2 exercises. \
+do not fit (keep the remaining block names and order), but include at least 2 exercises, unless the user asks for a single exercise: then return just that one in one linear block. \
 The example flow below is only one size; do not copy it.
 Time math: the session is played by a continuous timer, so the numbers must add up. For every exercise
 set allocated_seconds (active work time for ONE set, e.g. 40 for 10 slow pushups or 45 for a mobility
@@ -75,7 +75,8 @@ a positive integer sets, reps_or_duration containing a number (e.g. "8 reps", "4
 allocated_seconds (positive integer), an rpe from 1 to 10, and rest_seconds. Use "notes" for form cues and \
 regressions (see the form cues rule below); use null for any other field that does not apply.
 primary_areas lists the 1-3 body areas that do most of the work or are the target of the stretch; secondary_areas \
-lists areas that clearly assist (use an empty list if none). These feed the user's body-balance history, so be \
+lists areas that clearly assist (use an empty list if none). For breathing or relaxation that trains no area, use yoga with \
+both lists empty. These feed the user's body-balance history, so be \
 accurate and do not list everything that is slightly involved. upper_back includes lats and traps, arms includes \
 forearms, hips includes hip flexors, adductors and rotators, calves includes ankles and feet.
 For animation_slug, choose the closest actually supported movement only when its posture and movement match: \
@@ -150,6 +151,8 @@ an empty string, estimated_total_minutes to 0 and blocks to null, so no routine 
 FLOW_MODE_INSTRUCTIONS = """\
 ## Flow mode
 A flow was explicitly requested. Generate the full flow with all blocks immediately.
+- The hamstring flow before this message is a format example for a different person. It is not your earlier reply or this \
+user's history or equipment: never mention, correct or build on it.
 - Always set diagnostic_needed to false and diagnostic_question to null. Never ask questions.
 - Assume baseline readiness: no soreness, pain or restrictions unless the Constraints or User context \
 state otherwise. Missing information (e.g. no logged soreness or unknown training outside the logs) is \

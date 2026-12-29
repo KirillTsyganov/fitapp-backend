@@ -1,17 +1,19 @@
 import re
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from datetime import datetime, timedelta, timezone
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from typing import Annotated, Optional, List, Literal
 
 from body_areas import BodyArea
 
 MIN_MINUTES, MAX_MINUTES = 5, 90
+Modality = Literal["weights", "calisthenics", "mobility", "yoga", "cardio"]
 
 # ----------------------------------------------------
 # COACH SCHEMAS
 # ----------------------------------------------------
 class ExerciseItem(BaseModel):
     name: str
-    modality: Literal["weights", "calisthenics", "mobility", "yoga", "cardio"]
+    modality: Modality
     target_pattern: str  # e.g. "hip_hinge", "knee_flexion", "active_mobility"
     # What the exercise trains; Optional so flows saved before these fields existed still load.
     primary_areas: Optional[List[BodyArea]] = None
@@ -118,6 +120,27 @@ class WorkoutLogCreate(BaseModel):
     elapsed_seconds: int = Field(..., strict=True, ge=1, le=6 * 3600)
     # Sets actually done, keyed by the exercise's "block:index" in the original routine.
     sets_completed: dict[ExerciseId, Annotated[int, Field(strict=True, ge=0, le=50)]] = Field(..., max_length=100)
+
+
+class ActivityCreate(BaseModel):
+    """Training done outside the app."""
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    client_id: str = Field(..., min_length=8, max_length=36)
+    name: str = Field(..., min_length=1, max_length=120)
+    modality: Modality
+    minutes: int = Field(..., strict=True, ge=1, le=600)
+    primary_areas: List[BodyArea] = Field(..., min_length=1, max_length=11)
+    secondary_areas: List[BodyArea] = Field(default_factory=list, max_length=11)
+    sets: Optional[int] = Field(None, strict=True, ge=1, le=50)  # estimated from minutes when omitted
+    performed_at: Optional[AwareDatetime] = None  # now when omitted
+
+    @field_validator('performed_at')
+    @classmethod
+    def plausible_time(cls, value):
+        now = datetime.now(timezone.utc)
+        if value is not None and not now - timedelta(days=366) <= value <= now + timedelta(minutes=5):
+            raise ValueError('The date must be within the last year and not in the future')
+        return value
 
 
 class FlowRecordResponse(BaseModel):

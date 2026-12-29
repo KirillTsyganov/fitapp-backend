@@ -75,12 +75,22 @@ class ValidationTests(unittest.TestCase):
     def test_exercises_must_name_a_body_area(self):
         r = flow([WorkoutBlock(block_name='Prep / Dynamic Flow', exercises=[ex('A', primary_areas=[])])])
         self.assertTrue(any('primary_areas' in v for v in rules.validate_workout(r)))
+        breathing = r.blocks[0].exercises[0]
+        breathing.modality = 'yoga'
+        self.assertEqual(rules.validate_workout(r), [])
+        breathing.primary_areas = None
+        self.assertTrue(rules.validate_workout(r))
 
     def test_only_the_final_exercise_may_omit_rest(self):
         r = flow([WorkoutBlock(block_name='Prep / Dynamic Flow', exercises=[ex('A', rest=None), ex('B', rest=None)])])
         names = [v for v in rules.validate_flow(r, 1) if 'rest_seconds is required' in v]
         self.assertEqual(len(names), 1)
         self.assertIn("'A'", names[0])
+
+    def test_missing_rest_is_filled_instead_of_rejected(self):
+        r = flow([WorkoutBlock(block_name='Prep / Dynamic Flow', exercises=[ex('A', rest=None), ex('B', rest=30)])])
+        rules.fill_missing_rest(r)
+        self.assertEqual([e.rest_seconds for e in r.blocks[0].exercises], [rules.DEFAULT_REST_SECONDS, 30])
 
     def test_circuit_requires_matching_rounds(self):
         r = flow([WorkoutBlock(block_name='Primary Skill / Strength', structure='circuit',

@@ -16,13 +16,14 @@ from flask import Flask, jsonify, redirect, request, url_for
 from flask_cors import CORS
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import selectinload
 
 import usage
 import workouts
 from models import db, User, Flow, FlowCustomization, WorkoutLog
 from schemas import (
     CoachChatRequest, CreateFlowRequest, FlowRecordResponse, FlowCustomizationUpdate,
-    SaveFlowRequest, WorkoutLogCreate,
+    ActivityCreate, SaveFlowRequest, WorkoutLogCreate,
 )
 from vercel_path import RestoreVercelPath
 
@@ -333,14 +334,87 @@ def log_workout():
     log = workouts.build_log(flow, data)
     if log is None:
         return jsonify({'error': 'No completed sets to record'}), 422
+    return _store_workout(log)
+
+
+@app.route('/api/activities', methods=['POST'])
+def log_activity():
+    """Record training done outside the app. Repeating a client_id returns the first record."""
+    user = _current_user()
+    if not user:
+        return jsonify({'error': 'Unauthorized'}), 401
+    try:
+        data = ActivityCreate.model_validate(request.get_json(silent=True))
+    except ValidationError as e:
+        return jsonify({'errors': e.errors(include_url=False, include_context=False)}), 422
+    existing = WorkoutLog.query.filter_by(user_id=user.id, client_id=data.client_id).first()
+    if existing:
+        return jsonify(_serialize_workout(existing)), 200
+    return _store_workout(workouts.build_activity(user.id, data))
+
+
+def _store_workout(log: WorkoutLog):
+    user_id, client_id = log.user_id, log.client_id
     db.session.add(log)
     try:
         db.session.commit()
     except IntegrityError:  # the same workout arrived twice at once
         db.session.rollback()
-        log = WorkoutLog.query.filter_by(user_id=user_id, client_id=data.client_id).one()
+        log = WorkoutLog.query.filter_by(user_id=user_id, client_id=client_id).one()
         return jsonify(_serialize_workout(log)), 200
     return jsonify(_serialize_workout(log)), 201
+
+
+@app.route('/api/workouts/<int:workout_id>', methods=['DELETE'])
+def delete_workout(workout_id):
+    user = _current_user()
+    if not user:
+        return jsonify({'error': 'Unauthorized'}), 401
+    log = WorkoutLog.query.filter_by(id=workout_id, user_id=user.id).first()
+    if not log:
+        return jsonify({'error': 'Workout not found'}), 404
+    db.session.delete(log)
+    db.session.commit()
+    return '', 204
+
+
+RECENT_WORKOUTS = 20
+
+
+@app.route('/api/body', methods=['GET'])
+def body_balance():
+    """The same training summary the coach sees, plus the latest entries."""
+    user = _current_user()
+    if not user:
+        return jsonify({'error': 'Unauthorized'}), 401
+    from coach import memory
+    summary = memory.get_training_summary(user.id)
+    recent = (
+        WorkoutLog.query.options(selectinload(WorkoutLog.exercises)).filter_by(user_id=user.id)
+        .order_by(WorkoutLog.performed_at.desc(), WorkoutLog.id.desc()).limit(RECENT_WORKOUTS).all()
+    )
+    return jsonify({
+        'workouts_7d': summary.workouts_7d,
+        'workouts_28d': summary.workouts_28d,
+        'minutes_7d': summary.minutes_7d,
+        'minutes_28d': summary.minutes_28d,
+        'typical_minutes': summary.typical_minutes,
+        'kind_minutes_28d': summary.kind_minutes_28d,
+        'areas': [
+            {
+                'area': area,
+                'sets_7d': load.sets_7d,
+                'sets_28d': load.sets_28d,
+                'days_since': None if load.days_since is None else int(load.days_since),
+                'fatigue': load.fatigue,
+            }
+            for area, load in summary.areas.items()
+        ],
+        'low_attention': summary.low_attention,
+        # False until there is enough history to call an area neglected.
+        'balance_known': summary.workouts_28d >= memory.MIN_WORKOUTS_FOR_BALANCE,
+        'recent': [_serialize_workout(w) for w in recent],
+    })
 
 
 def _serialize_workout(log: WorkoutLog):
