@@ -57,7 +57,6 @@ def _parse(client: OpenAI, messages: list[dict], timeout: float) -> CoachWorkout
 
 def _build_context_message(
     snapshot: memory.UserSnapshot,
-    equipment: list[str],
     duration_minutes: int | None,
     target_focus: str | None,
     structure: str | None = None,
@@ -70,7 +69,6 @@ def _build_context_message(
         *(f'- {c}' for c in constraints or ['none']),
         '',
         '## Session parameters',
-        f"- Available equipment: {', '.join(equipment) or 'not specified (assume bodyweight only)'}",
         f'- Time available: about {duration_minutes} minutes' if duration_minutes else '- Time available: not specified',
         f'- Preferred structure: {structure}' if structure else '- Preferred structure: not specified (you choose)',
     ]
@@ -80,19 +78,15 @@ def _build_context_message(
 def _generate(
     user_id: int,
     user_message: str,
-    equipment: list[str] | None,
     duration_minutes: int | None,
-    overrides: dict | None,
     validate: Callable[[CoachWorkoutResponse], list[str]],
     target_focus: str | None = None,
     flow_mode: bool = False,
     structure: str | None = None,
     history: list[ChatTurn] | None = None,
 ) -> CoachWorkoutResponse:
-    snapshot = memory.get_user_snapshot(user_id, overrides)
-    context = _build_context_message(
-        snapshot, memory.clean_list(equipment), duration_minutes, target_focus, structure,
-    )
+    snapshot = memory.get_user_snapshot(user_id)
+    context = _build_context_message(snapshot, duration_minutes, target_focus, structure)
 
     messages = [
         {'role': 'system', 'content': SYSTEM_PROMPT},
@@ -130,7 +124,7 @@ def _generate(
 
 def chat(user_id: int, req: CoachChatRequest) -> CoachWorkoutResponse:
     result = _generate(
-        user_id, req.message, req.available_equipment, req.target_duration_minutes, req.context_overrides,
+        user_id, req.message, req.target_duration_minutes,
         validate=rules.validate_workout,
         structure=req.structure_preference,
         history=req.history,
@@ -146,9 +140,7 @@ def generate_flow(user_id: int, req: CreateFlowRequest) -> CoachWorkoutResponse:
         user_id,
         f'Create a flow targeting: {target_focus}.'
         + (f' I have about {req.target_duration_minutes} minutes.' if req.target_duration_minutes else ''),
-        req.available_equipment,
         req.target_duration_minutes,
-        req.context_overrides,
         validate=lambda r: rules.validate_flow(r, req.target_duration_minutes),
         target_focus=target_focus,
         flow_mode=True,

@@ -8,12 +8,11 @@ from unittest.mock import patch
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'api')))
 with patch.dict(os.environ, {'DATABASE_URL': 'sqlite://', 'JWT_SECRET_KEY': 'test-only-secret-at-least-32-bytes-long'}):
     import index
-from body_areas import infer_areas
 from coach import memory, prompts, rules
 from models import CoachRequest, ExerciseLog, Flow, FlowCustomization, WorkoutLog, db
 
 
-def exercise(name, sets, areas=None, **extra):
+def exercise(name, sets, areas, **extra):
     return {'name': name, 'modality': 'calisthenics', 'target_pattern': 'x', 'sets': sets, 'reps_or_duration': '10 reps',
             'allocated_seconds': 40, 'rest_seconds': 20, 'rpe': 6, 'primary_areas': areas, 'secondary_areas': [], **extra}
 
@@ -34,7 +33,7 @@ class WorkoutTests(unittest.TestCase):
             'diagnostic_needed': False, 'blocks': [
                 {'block_name': 'Primary Skill / Strength', 'exercises': [
                     exercise('Squat', 3, ['quads', 'glutes'], secondary_areas=['core']),
-                    exercise('Bodyweight Row', 2),  # saved before exercises had areas
+                    exercise('Bodyweight Row', 2, ['upper_back']),
                 ]}]})
         db.session.add(flow)
         db.session.commit()
@@ -152,6 +151,14 @@ class WorkoutTests(unittest.TestCase):
         self.assertEqual(self.client.get('/api/body').status_code, 401)
         self.assertEqual(WorkoutLog.query.count(), 0)
 
+    def test_an_unreadable_flow_does_not_hide_the_others(self):
+        broken = Flow(user_id=self.user_id, name='Broken', target_focus='x', duration_minutes=1, routine_data={})
+        db.session.add(broken)
+        db.session.commit()
+        self.assertEqual(self.post(flow_id=broken.id).status_code, 422)
+        response = self.client.get('/api/coach/flows', headers=self.owner)
+        self.assertEqual([f['name'] for f in response.json], ['Legs'])
+
     def test_only_the_owner_can_delete_an_entry(self):
         workout_id = self.activity().json['id']
         url = f'/api/workouts/{workout_id}'
@@ -189,18 +196,6 @@ class WorkoutTests(unittest.TestCase):
         self.assertEqual(self.save(routine).status_code, 422)
         self.assertEqual(self.client.post('/api/coach/flows', json={'routine': routine}).status_code, 401)
         self.assertEqual(Flow.query.count(), 1)
-
-
-class InferenceTests(unittest.TestCase):
-    def test_common_movements(self):
-        cases = {'Goblet Squat': 'quads', 'Push-Up': 'chest', 'Romanian Deadlift': 'hamstrings', 'Dead Bug': 'core',
-                 'Hamstring Walkout': 'hamstrings', 'Glute Bridge': 'glutes', 'Prone Swimmer': 'upper_back',
-                 'Overhead Press': 'shoulders', 'Quadruped Hip CAR': 'hips', 'Calf Raise': 'calves',
-                 'Biceps Curl': 'arms', 'Single-Arm Row': 'upper_back', 'Pike Push-Up': 'shoulders'}
-        for name, area in cases.items():
-            self.assertEqual(infer_areas(name)[0][0], area, name)
-        self.assertEqual(infer_areas('Mystery', 'hip_hinge')[0][0], 'hamstrings')
-        self.assertEqual(infer_areas('Mystery', 'unknown'), ([], []))
 
 
 class SchemaTests(unittest.TestCase):

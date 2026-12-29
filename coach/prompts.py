@@ -67,7 +67,7 @@ Every flow or session uses these blocks, in this exact order and with these exac
 2. "Primary Skill / Strength"
 3. "Accessory / Hypertrophy"
 4. "Down-Regulation / Cool Down"
-Fit it to the time available and the available equipment (assume bodyweight only if none is given).
+Fit it to the time available and the equipment the user has mentioned (assume bodyweight only if none).
 
 ## Exercise requirements
 Every exercise must have: modality (weights, calisthenics, mobility, yoga or cardio), a target_pattern, primary_areas, \

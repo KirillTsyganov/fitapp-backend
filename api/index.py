@@ -20,9 +20,10 @@ from sqlalchemy.orm import selectinload
 
 import usage
 import workouts
+from database import normalize_url
 from models import db, User, Flow, FlowCustomization, WorkoutLog
 from schemas import (
-    CoachChatRequest, CreateFlowRequest, FlowRecordResponse, FlowCustomizationUpdate,
+    CoachChatRequest, CoachWorkoutResponse, CreateFlowRequest, FlowRecordResponse, FlowCustomizationUpdate,
     ActivityCreate, SaveFlowRequest, WorkoutLogCreate,
 )
 from vercel_path import RestoreVercelPath
@@ -55,16 +56,7 @@ app.config['SECRET_KEY'] = _secret('SECRET_KEY')  # Flask session signing
 # --- Database: Neon PostgreSQL when deployed, a local SQLite file otherwise ---
 if not DATABASE_URL and IS_LOCAL:
     DATABASE_URL = 'sqlite:///' + os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'local.db'))
-if DATABASE_URL.startswith('postgres://'):
-    DATABASE_URL = DATABASE_URL.replace('postgres://', 'postgresql://', 1)
-# SQLAlchemy 2.1 defaults plain postgresql:// to psycopg v3; only psycopg2 is installed.
-DATABASE_URL = DATABASE_URL.replace('postgresql+psycopg://', 'postgresql://', 1)
-if DATABASE_URL.startswith('postgresql://'):
-    DATABASE_URL = DATABASE_URL.replace('postgresql://', 'postgresql+psycopg2://', 1)
-# strip channel_binding — not a valid SQLAlchemy/psycopg2 parameter
-DATABASE_URL = DATABASE_URL.replace('channel_binding=require&', '').replace('&channel_binding=require', '').replace('channel_binding=require', '')
-
-app.config['SQLALCHEMY_DATABASE_URI'] = DATABASE_URL
+app.config['SQLALCHEMY_DATABASE_URI'] = normalize_url(DATABASE_URL)
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {
     'pool_pre_ping': True,
@@ -309,6 +301,7 @@ def coach_save_flow():
     from coach import rules
     if rules.saved_routine_violations(routine):
         return jsonify({'error': 'This routine cannot be saved. Ask the coach for a new one.'}), 422
+    rules.fill_missing_rest(routine)
     routine.estimated_total_minutes = rules.total_minutes(routine)
     return _store_flow(user, routine)
 
@@ -331,6 +324,10 @@ def log_workout():
     flow = Flow.query.filter_by(id=data.flow_id, user_id=user_id).first()
     if not flow:
         return jsonify({'error': 'Flow not found'}), 404
+    try:
+        CoachWorkoutResponse.model_validate(flow.routine_data)
+    except ValidationError:
+        return jsonify({'error': 'This flow can no longer be recorded'}), 422
     log = workouts.build_log(flow, data)
     if log is None:
         return jsonify({'error': 'No completed sets to record'}), 422
@@ -435,7 +432,13 @@ def coach_list_flows():
     if not user:
         return jsonify({'error': 'Unauthorized'}), 401
     flows = Flow.query.filter_by(user_id=user.id).order_by(Flow.created_at.desc()).all()
-    return jsonify([_serialize_coach_flow(f) for f in flows])
+    records = []
+    for flow in flows:
+        try:
+            records.append(_serialize_coach_flow(flow))
+        except ValidationError:  # one unreadable flow must not hide the others
+            app.logger.warning('Skipped flow %s: it does not match the current schema', flow.id)
+    return jsonify(records)
 
 
 @app.route('/api/coach/flows/<int:flow_id>/customization', methods=['PUT'])

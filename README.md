@@ -40,14 +40,22 @@ A chat message or a generated routine is one request; each can use up to two Ope
 | `workout_logs`        | one row per performed routine: time, completed or stopped early, flow |
 | `exercise_logs`       | what was done in it: sets, active time, body areas |
 
-Missing tables are created at startup by `create_all` in `api/index.py`, which never alters existing ones; there is
-no migration tool. Older databases also keep unused `workout_sessions`, `pushup_sets` and `user_settings` tables.
+Missing tables are created at startup by `create_all` in `api/index.py`, which never alters or drops existing ones;
+there is no migration tool.
+
+### Reset to a clean slate
+
+Deletes every table except `users`, then creates the current ones. The first command only shows what would go.
+
+```sh
+DATABASE_URL='postgresql://...' python scripts/reset_database.py
+DATABASE_URL='postgresql://...' python scripts/reset_database.py --delete
+```
 
 ## From routine to body balance
 
 1. The coach tags every exercise with primary and secondary areas from `api/body_areas.py`.
-2. `POST /api/workouts` copies the exercises that were really done, with areas and time, into the log tables. Older
-   routines without areas get a best guess from the exercise name.
+2. `POST /api/workouts` copies the exercises that were really done, with areas and time, into the log tables.
    `POST /api/activities` adds training done outside the app, with sets estimated from minutes.
 3. `coach/memory.py` summarizes the last 28 days (time, usual session length, sets per area, areas getting little
    attention) and gives that to the coach on every request. The Body page shows the same summary through `GET /api/body`.

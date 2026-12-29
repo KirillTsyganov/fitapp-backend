@@ -61,8 +61,6 @@ class UserSnapshot:
     hours_since_last_strength: float | None = None
     last_workout: str | None = None
     low_attention: list[str] = field(default_factory=list)
-    flagged_joints: list[str] = field(default_factory=list)
-    skill_goals: list[str] = field(default_factory=list)
     recent_flows: list[RecentFlow] = field(default_factory=list)
 
 
@@ -70,29 +68,8 @@ def _one_line(text, max_len: int) -> str:
     return ' '.join(str(text).split())[:max_len]
 
 
-def clean_list(value, max_items: int = 10, max_len: int = 60) -> list[str]:
-    """Normalize untrusted client input into short single-line strings."""
-    if not isinstance(value, list):
-        return []
-    cleaned = []
-    for item in value[:max_items]:
-        if isinstance(item, str):
-            text = _one_line(item, max_len)
-            if text:
-                cleaned.append(text)
-    return cleaned
-
-
-def _exercise_names(routine_data) -> list[str]:
-    """Tolerant of malformed or older routine_data shapes."""
-    blocks = routine_data.get('blocks') if isinstance(routine_data, dict) else None
-    names = []
-    for block in blocks if isinstance(blocks, list) else []:
-        exercises = block.get('exercises') if isinstance(block, dict) else None
-        for ex in exercises if isinstance(exercises, list) else []:
-            if isinstance(ex, dict) and isinstance(ex.get('name'), str):
-                names.append(_one_line(ex['name'], 60))
-    return names
+def _exercise_names(routine: dict) -> list[str]:
+    return [_one_line(ex['name'], 60) for block in routine.get('blocks') or [] for ex in block['exercises']]
 
 
 def _recent_flows(user_id: int, now: datetime) -> list[RecentFlow]:
@@ -176,13 +153,10 @@ def get_training_summary(user_id: int, now: datetime | None = None) -> UserSnaps
     return summarize(workouts, now)
 
 
-def get_user_snapshot(user_id: int, overrides: dict | None = None) -> UserSnapshot:
+def get_user_snapshot(user_id: int) -> UserSnapshot:
     """Training summary plus everything else the coach should know."""
     now = datetime.utcnow()
     snapshot = get_training_summary(user_id, now)
-    overrides = overrides or {}
-    snapshot.flagged_joints = clean_list(overrides.get('flagged_joints'))
-    snapshot.skill_goals = clean_list(overrides.get('skill_goals'))
     snapshot.recent_flows = _recent_flows(user_id, now)
     return snapshot
 
@@ -220,9 +194,6 @@ def format_context(snapshot: UserSnapshot) -> str:
             lines.append('- No area stands out as neglected.')
     lines += [
         '- Training outside the app (running, sport, gym) is included only if the user logged it; its sets are estimated from minutes.',
-        '',
-        f"- Flagged joints: {', '.join(snapshot.flagged_joints) or 'none reported'}",
-        f"- Skill goals: {', '.join(snapshot.skill_goals) or 'none reported'}",
         '',
         f'## Recently generated flows (last {FLOW_LOOKBACK_DAYS} days)',
         '- These flows were saved, not necessarily performed; do not treat them as completed workouts.',

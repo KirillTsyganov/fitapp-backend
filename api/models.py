@@ -19,7 +19,7 @@ class Flow(db.Model):
     __tablename__ = 'flows'
 
     id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
     name = db.Column(db.String(120), nullable=False)
     target_focus = db.Column(db.String(120), nullable=False)  # e.g., "Hamstrings & Hip Mobility"
     duration_minutes = db.Column(db.Integer, nullable=False, default=20)

@@ -13,7 +13,7 @@ def ex(name, sets=1, allocated=40, rest=20, **kw):
     return ExerciseItem(
         name=name, modality='calisthenics', target_pattern='push', sets=sets,
         reps_or_duration='10 reps', allocated_seconds=allocated, rpe=6, rest_seconds=rest,
-        **{'primary_areas': ['chest'], **kw},
+        **{'primary_areas': ['chest'], 'secondary_areas': [], **kw},
     )
 
 
@@ -52,7 +52,7 @@ class TimelineTests(unittest.TestCase):
 
 class ValidationTests(unittest.TestCase):
     def test_missing_allocated_seconds_is_rejected(self):
-        r = flow([WorkoutBlock(block_name='Prep / Dynamic Flow', exercises=[ex('A', allocated=None, rest=None)])])
+        r = flow([WorkoutBlock(block_name='Prep / Dynamic Flow', exercises=[ex('A', allocated=0, rest=None)])])
         self.assertTrue(any('allocated_seconds' in v for v in rules.validate_workout(r)))
 
     def test_time_outside_tolerance_is_rejected(self):
@@ -78,8 +78,6 @@ class ValidationTests(unittest.TestCase):
         breathing = r.blocks[0].exercises[0]
         breathing.modality = 'yoga'
         self.assertEqual(rules.validate_workout(r), [])
-        breathing.primary_areas = None
-        self.assertTrue(rules.validate_workout(r))
 
     def test_only_the_final_exercise_may_omit_rest(self):
         r = flow([WorkoutBlock(block_name='Prep / Dynamic Flow', exercises=[ex('A', rest=None), ex('B', rest=None)])])
@@ -96,10 +94,6 @@ class ValidationTests(unittest.TestCase):
         r = flow([WorkoutBlock(block_name='Primary Skill / Strength', structure='circuit',
                                exercises=[ex('A', sets=2), ex('B', sets=3)])])
         self.assertTrue(any('same sets' in v for v in rules.validate_workout(r)))
-
-    def test_legacy_flow_without_new_fields_still_parses(self):
-        legacy = {'name': 'x', 'modality': 'yoga', 'target_pattern': 'p', 'sets': 1, 'reps_or_duration': '30s hold'}
-        self.assertIsNone(ExerciseItem(**legacy).allocated_seconds)
 
 
 if __name__ == '__main__':

@@ -38,10 +38,6 @@ _HAS_NUMBER = re.compile(r'\d')
 def pre_generation_constraints(snapshot: UserSnapshot, target_focus: str | None = None) -> list[str]:
     """Hard constraints derived from user state, injected into the prompt."""
     constraints = []
-    for joint in snapshot.flagged_joints:
-        constraints.append(
-            f"Flagged joint '{joint}': no loaded end-range work through it; use regressions and controlled mobility."
-        )
     for area, load in snapshot.areas.items():
         if load.fatigue == 'high':
             name = area.replace('_', ' ')
@@ -92,7 +88,7 @@ def total_seconds(response: CoachWorkoutResponse) -> int:
     sequence = station_sequence(response)
     total = 0
     for i, ex in enumerate(sequence):
-        total += ex.allocated_seconds or 0
+        total += ex.allocated_seconds
         if i == len(sequence) - 1:
             break
         total += ex.rest_seconds or 0
@@ -121,9 +117,9 @@ def _exercise_violations(response: CoachWorkoutResponse, require_rpe: bool = Tru
                 violations.append(f"'{ex.name}': sets must be at least 1.")
             if not _HAS_NUMBER.search(ex.reps_or_duration):
                 violations.append(f"'{ex.name}': reps_or_duration must include a number of reps or seconds.")
-            if not ex.allocated_seconds or ex.allocated_seconds < 1:
-                violations.append(f"'{ex.name}': allocated_seconds is required (active seconds for one set).")
-            if not ex.primary_areas and not (ex.modality == 'yoga' and ex.primary_areas is not None):  # breathing
+            if ex.allocated_seconds < 1:
+                violations.append(f"'{ex.name}': allocated_seconds must be at least 1 (active seconds for one set).")
+            if not ex.primary_areas and ex.modality != 'yoga':  # yoga includes breathing
                 violations.append(f"'{ex.name}': primary_areas needs at least one body area.")
             if ex.rpe is None and require_rpe:
                 violations.append(f"'{ex.name}': rpe is required.")

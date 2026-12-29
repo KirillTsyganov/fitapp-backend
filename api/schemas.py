@@ -15,15 +15,13 @@ class ExerciseItem(BaseModel):
     name: str
     modality: Modality
     target_pattern: str  # e.g. "hip_hinge", "knee_flexion", "active_mobility"
-    # What the exercise trains; Optional so flows saved before these fields existed still load.
-    primary_areas: Optional[List[BodyArea]] = None
-    secondary_areas: Optional[List[BodyArea]] = None
-    # Movement archetype for the frontend pose library; Optional so flows saved before this field existed still load.
+    primary_areas: List[BodyArea]  # what the exercise trains; empty only for breathing and relaxation
+    secondary_areas: List[BodyArea]
+    # Movement archetype for the frontend pose library; None when no illustration fits.
     animation_slug: Optional[str] = None
     sets: int
     reps_or_duration: str  # e.g. "8 reps", "45s hold"
-    # Active seconds for one set; Optional only so flows saved before this field existed still load.
-    allocated_seconds: Optional[int] = None
+    allocated_seconds: int  # active seconds for one set
     rpe: Optional[int] = Field(None, ge=1, le=10)
     rest_seconds: Optional[int] = None
     transition_notes: Optional[str] = None
@@ -58,19 +56,15 @@ class ChatTurn(BaseModel):
 class CoachChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=2000)
     history: List[ChatTurn] = Field(default_factory=list, max_length=12)
-    available_equipment: Optional[List[str]] = None
     target_duration_minutes: Optional[int] = Field(None, ge=MIN_MINUTES, le=MAX_MINUTES)
     structure_preference: Optional[Literal["linear", "circuit"]] = None
-    context_overrides: Optional[dict] = None
 
 class CreateFlowRequest(BaseModel):
     history: List[ChatTurn] = Field(default_factory=list, max_length=12)
     target_focus: str = Field(..., min_length=2, max_length=120)  # e.g. "hamstrings", "shoulder mobility"
     # A guide, not an exact bracket; when omitted the coach picks a length from the conversation and history.
     target_duration_minutes: Optional[int] = Field(None, ge=MIN_MINUTES, le=MAX_MINUTES)
-    available_equipment: Optional[List[str]] = None
     structure_preference: Optional[Literal["linear", "circuit"]] = None
-    context_overrides: Optional[dict] = None
 
 class SaveFlowRequest(BaseModel):
     """Keep a routine the coach already wrote in chat, without generating another one."""

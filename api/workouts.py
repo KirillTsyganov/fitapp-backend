@@ -1,14 +1,12 @@
 """Turns a performed routine into history: which exercises were done, for how long, and which body areas they trained."""
 from datetime import datetime, timezone
 
-from body_areas import BODY_AREAS, infer_areas
 from models import ExerciseLog, Flow, WorkoutLog
 from schemas import ActivityCreate, WorkoutLogCreate
 
 # Training outside the app is entered in minutes; this puts it on the same scale as sets. A rough estimate.
 MINUTES_PER_SET = 5
 MAX_ESTIMATED_SETS = 12
-LEGACY_SET_SECONDS = 30  # routines saved before allocated_seconds existed
 
 
 def performed_exercises(flow: Flow) -> list[tuple[str, dict]]:
@@ -28,23 +26,20 @@ def build_log(flow: Flow, data: WorkoutLogCreate) -> WorkoutLog | None:
     """None when no set was done. Areas come from the stored routine, never from the client."""
     exercises, planned_seconds, all_done = [], 0, True
     for exercise_id, exercise in performed_exercises(flow):
-        planned = max(1, exercise.get('sets') or 1)
+        planned = exercise['sets']
         done = min(data.sets_completed.get(exercise_id, 0), planned)
-        seconds = exercise.get('allocated_seconds') or LEGACY_SET_SECONDS
-        planned_seconds += planned * (seconds + (exercise.get('rest_seconds') or 0))
+        seconds = exercise['allocated_seconds']
+        planned_seconds += planned * (seconds + exercise['rest_seconds'])
         all_done = all_done and done == planned
         if not done:
             continue
-        primary, secondary = exercise.get('primary_areas'), exercise.get('secondary_areas')
-        if primary is None:
-            primary, secondary = infer_areas(exercise.get('name'), exercise.get('target_pattern'))
-        primary = [a for a in dict.fromkeys(primary) if a in BODY_AREAS]
+        primary = list(dict.fromkeys(exercise['primary_areas']))
         exercises.append(ExerciseLog(
             position=len(exercises),
-            name=str(exercise.get('name') or 'Exercise')[:200],
-            modality=exercise.get('modality') or 'calisthenics',
+            name=exercise['name'][:200],
+            modality=exercise['modality'],
             primary_areas=primary,
-            secondary_areas=[a for a in dict.fromkeys(secondary or []) if a in BODY_AREAS and a not in primary],
+            secondary_areas=[a for a in dict.fromkeys(exercise['secondary_areas']) if a not in primary],
             sets_planned=planned,
             sets_completed=done,
             active_seconds=done * seconds,

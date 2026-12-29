@@ -12,7 +12,8 @@ with patch.dict(os.environ, {'DATABASE_URL': 'sqlite://', 'JWT_SECRET_KEY': 'tes
 
 def exercise(name):
     return {'name': name, 'modality': 'mobility', 'target_pattern': 'mobility',
-            'sets': 2, 'reps_or_duration': '10 reps', 'allocated_seconds': 30}
+            'sets': 2, 'reps_or_duration': '10 reps', 'allocated_seconds': 30,
+            'primary_areas': ['hips'], 'secondary_areas': []}
 
 
 class FlowCustomizationTests(unittest.TestCase):
