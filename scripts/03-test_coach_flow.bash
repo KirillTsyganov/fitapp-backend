@@ -1,26 +1,18 @@
 #!/usr/bin/env bash
 # End-to-end check: POST /api/coach/flow (hamstrings, TARGET_MINUTES, default 20), then confirm it is listed by GET /api/coach/flows.
-# Needs: server running with OPENAI_API_KEY, an existing user (see 01-add_user.bash), jq, and PyJWT (flask venv).
+# Needs: server running locally with OPENAI_API_KEY and DEV_LOGIN=1 (or set TOKEN), and jq.
 set -euo pipefail
 
 BASE_URL="${BASE_URL:-http://localhost:5000}"
-USER_ID="${USER_ID:-1}"
 TARGET_MINUTES="${TARGET_MINUTES:-20}"  # any 5-45
-JWT_SECRET_KEY="${JWT_SECRET_KEY:-development-secret-key-must-be-at-least-32-bytes-long}"  # must match the server
 
 fail() { echo "FAIL: $1" >&2; exit 1; }
 
+# Without TOKEN, sign in through the local-only endpoint (server started with DEV_LOGIN=1).
 if [[ -z "${TOKEN:-}" ]]; then
-  TOKEN=$(JWT_SECRET_KEY="$JWT_SECRET_KEY" USER_ID="$USER_ID" python3 - <<'EOF'
-import datetime as dt
-import os
-
-import jwt
-
-exp = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1)
-print(jwt.encode({'sub': os.environ['USER_ID'], 'exp': exp}, os.environ['JWT_SECRET_KEY'], algorithm='HS256'))
-EOF
-)
+  LOCATION=$(curl -s -o /dev/null -w '%{redirect_url}' "$BASE_URL/api/auth/dev")
+  TOKEN="${LOCATION#*#}"
+  [[ -n "$TOKEN" ]] || fail "no token: start the server with DEV_LOGIN=1 or set TOKEN"
 fi
 
 echo "# POST /api/coach/flow (hamstrings, ${TARGET_MINUTES} min)"

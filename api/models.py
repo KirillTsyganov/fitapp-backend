@@ -16,6 +16,8 @@ class User(db.Model):
     sessions = db.relationship('WorkoutSession', backref='user', lazy=True)
 
 
+# WorkoutSession and PushupSet are history from the retired circuit tracker: no endpoint writes them,
+# but coach/memory.py still reads them for training context.
 class WorkoutSession(db.Model):
     __tablename__ = 'workout_sessions'
 
@@ -40,17 +42,6 @@ class PushupSet(db.Model):
     exercise_type = db.Column(db.String(50), nullable=False, server_default='pushups')
     client_id = db.Column(db.String(50), unique=True, nullable=True, index=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
-
-
-class UserSettings(db.Model):
-    __tablename__ = 'user_settings'
-
-    id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), unique=True, nullable=False)
-    min_rounds = db.Column(db.Integer, nullable=False, default=2)
-    max_rounds = db.Column(db.Integer, nullable=False, default=8)
-    reps_per_exercise = db.Column(db.Integer, nullable=False, default=20)
-    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
 class Flow(db.Model):
@@ -83,3 +74,11 @@ class FlowCustomization(db.Model):
 
     flow = db.relationship('Flow', back_populates='customization')
 
+
+class CoachRequest(db.Model):
+    """One row per AI request, used only to enforce usage caps; old rows are deleted."""
+    __tablename__ = 'coach_requests'
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False, index=True)

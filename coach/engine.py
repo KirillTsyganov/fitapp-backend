@@ -9,9 +9,12 @@ from schemas import ChatTurn, CoachChatRequest, CoachWorkoutResponse, CreateFlow
 
 from . import memory, rules
 from .config import (
-    OPENAI_API_KEY, OPENAI_MODEL, OPENAI_REASONING_EFFORT, OPENAI_TIMEOUT_SECONDS, OPENAI_TOTAL_BUDGET_SECONDS,
+    OPENAI_API_KEY, OPENAI_MAX_OUTPUT_TOKENS, OPENAI_MODEL, OPENAI_REASONING_EFFORT, OPENAI_TIMEOUT_SECONDS,
+    OPENAI_TOTAL_BUDGET_SECONDS,
 )
-from .prompts import FEW_SHOT_MESSAGES, FLOW_MODE_INSTRUCTIONS, SYSTEM_PROMPT
+from .prompts import (
+    CHAT_FEW_SHOT_MESSAGES, CHAT_MODE_INSTRUCTIONS, FEW_SHOT_MESSAGES, FLOW_MODE_INSTRUCTIONS, SYSTEM_PROMPT,
+)
 
 MAX_ATTEMPTS = 2
 MIN_ATTEMPT_SECONDS = 8  # not worth starting a corrective attempt with less time than this
@@ -37,6 +40,7 @@ def _parse(client: OpenAI, messages: list[dict], timeout: float) -> CoachWorkout
             messages=messages,
             response_format=CoachWorkoutResponse,
             timeout=timeout,
+            max_completion_tokens=OPENAI_MAX_OUTPUT_TOKENS,
             **({'reasoning_effort': OPENAI_REASONING_EFFORT} if OPENAI_REASONING_EFFORT else {}),
         )
     except OpenAIError as exc:
@@ -93,8 +97,9 @@ def _generate(
     messages = [
         {'role': 'system', 'content': SYSTEM_PROMPT},
         *FEW_SHOT_MESSAGES,
+        *([] if flow_mode else CHAT_FEW_SHOT_MESSAGES),
         {'role': 'system', 'content': context},
-        *([{'role': 'system', 'content': FLOW_MODE_INSTRUCTIONS}] if flow_mode else []),
+        {'role': 'system', 'content': FLOW_MODE_INSTRUCTIONS if flow_mode else CHAT_MODE_INSTRUCTIONS},
         *[{'role': turn.role, 'content': turn.content} for turn in history or []],
         {'role': 'user', 'content': user_message},
     ]

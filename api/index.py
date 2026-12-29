@@ -1,6 +1,4 @@
-import math
 import os
-import random
 import sys
 from datetime import datetime, timedelta, timezone
 
@@ -19,30 +17,41 @@ from flask_cors import CORS
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 
-from models import db, User, WorkoutSession, PushupSet, UserSettings, Flow, FlowCustomization
+import usage
+from models import db, User, Flow, FlowCustomization
 from schemas import (
-    UserCreate, SetCreate, RoundCreate,
     CoachChatRequest, CreateFlowRequest, FlowRecordResponse, FlowCustomizationUpdate,
 )
 from vercel_path import RestoreVercelPath
 
-# --- Circuit Definition ---
-CIRCUIT = [
-    {'exercise': 'pushups', 'reps': 20},
-    {'exercise': 'lunges',  'reps': 20},
-]
-
 # --- Config ---
-JWT_SECRET = os.environ.get('JWT_SECRET_KEY', 'dev-only-jwt-secret')        # JWT signing
+DATABASE_URL = os.environ.get('DATABASE_URL', '')
+ON_VERCEL = bool(os.environ.get('VERCEL'))
+# Localhost and tests: SQLite (or no database configured) and not on Vercel.
+IS_LOCAL = not ON_VERCEL and (not DATABASE_URL or DATABASE_URL.startswith('sqlite'))
+
+
+def _secret(name: str) -> str:
+    """The local fallback is public, so anything but a local setup must provide its own value."""
+    value = os.environ.get(name)
+    if value:
+        return value
+    if IS_LOCAL:
+        return f'local-development-only-{name}-not-a-secret'
+    raise RuntimeError(f'{name} must be set when using a real database or running on Vercel.')
+
+
+JWT_SECRET = _secret('JWT_SECRET_KEY')  # JWT signing
 FRONTEND_URL = os.environ.get('FRONTEND_URL', 'http://localhost:5173').rstrip('/')
 
 app = Flask(__name__)
 app.wsgi_app = RestoreVercelPath(app.wsgi_app)
 CORS(app, origins=[FRONTEND_URL], allow_headers=['Content-Type', 'Authorization'])
-app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'dev-only-secret')  # Flask session signing
+app.config['SECRET_KEY'] = _secret('SECRET_KEY')  # Flask session signing
 
-# --- Neon DB Configuration ---
-DATABASE_URL = os.environ.get('DATABASE_URL', '')
+# --- Database: Neon PostgreSQL when deployed, a local SQLite file otherwise ---
+if not DATABASE_URL and IS_LOCAL:
+    DATABASE_URL = 'sqlite:///' + os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'local.db'))
 if DATABASE_URL.startswith('postgres://'):
     DATABASE_URL = DATABASE_URL.replace('postgres://', 'postgresql://', 1)
 # SQLAlchemy 2.1 defaults plain postgresql:// to psycopg v3; only psycopg2 is installed.
@@ -64,39 +73,27 @@ db.init_app(app)
 with app.app_context():
     try:
         db.create_all()
-        # Inline schema migrations — safe to re-run on every cold start
-        with db.engine.connect() as _conn:
-            _conn.execute(db.text(
-                'ALTER TABLE pushup_sets ADD COLUMN IF NOT EXISTS client_id VARCHAR(36) UNIQUE'
-            ))
-            # Widen client_id to hold compound round keys ({uuid}_{exercise})
-            _conn.execute(db.text(
-                'ALTER TABLE pushup_sets ALTER COLUMN client_id TYPE VARCHAR(50)'
-            ))
-            _conn.execute(db.text(
-                "ALTER TABLE pushup_sets ADD COLUMN IF NOT EXISTS exercise_type VARCHAR(50) NOT NULL DEFAULT 'pushups'"
-            ))
-            _conn.execute(db.text(
-                'ALTER TABLE workout_sessions ADD COLUMN IF NOT EXISTS target_rounds INTEGER'
-            ))
-            _conn.execute(db.text(
-                'ALTER TABLE workout_sessions ADD COLUMN IF NOT EXISTS reps_per_exercise INTEGER'
-            ))
-            _conn.execute(db.text(
-                '''CREATE TABLE IF NOT EXISTS user_settings (
-                    id SERIAL PRIMARY KEY,
-                    user_id INTEGER UNIQUE NOT NULL REFERENCES users(id),
-                    min_rounds INTEGER NOT NULL DEFAULT 2,
-                    max_rounds INTEGER NOT NULL DEFAULT 8,
-                    updated_at TIMESTAMP DEFAULT NOW()
-                )'''
-            ))
-            _conn.execute(db.text(
-                'ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS reps_per_exercise INTEGER NOT NULL DEFAULT 20'
-            ))
-            _conn.commit()
+        # Inline PostgreSQL migrations — safe to re-run on every cold start. SQLite gets current tables from create_all.
+        if db.engine.dialect.name == 'postgresql':
+            with db.engine.connect() as _conn:
+                _conn.execute(db.text(
+                    'ALTER TABLE pushup_sets ADD COLUMN IF NOT EXISTS client_id VARCHAR(36) UNIQUE'
+                ))
+                # Widen client_id to hold compound round keys ({uuid}_{exercise})
+                _conn.execute(db.text(
+                    'ALTER TABLE pushup_sets ALTER COLUMN client_id TYPE VARCHAR(50)'
+                ))
+                _conn.execute(db.text(
+                    "ALTER TABLE pushup_sets ADD COLUMN IF NOT EXISTS exercise_type VARCHAR(50) NOT NULL DEFAULT 'pushups'"
+                ))
+                _conn.execute(db.text(
+                    'ALTER TABLE workout_sessions ADD COLUMN IF NOT EXISTS target_rounds INTEGER'
+                ))
+                _conn.execute(db.text(
+                    'ALTER TABLE workout_sessions ADD COLUMN IF NOT EXISTS reps_per_exercise INTEGER'
+                ))
+                _conn.commit()
     except Exception as _startup_err:  # noqa: BLE001
-        import sys
         print(f'[startup] DB init error (non-fatal): {_startup_err}', file=sys.stderr)
 
 # --- Google OAuth ---
@@ -108,51 +105,6 @@ google = oauth.register(
     server_metadata_url='https://accounts.google.com/.well-known/openid-configuration',
     client_kwargs={'scope': 'openid email profile'},
 )
-
-
-DEFAULT_MIN_ROUNDS = 2
-DEFAULT_MAX_ROUNDS = 8
-DEFAULT_REPS_PER_EXERCISE = 20
-
-
-def _get_or_create_settings(user: User) -> UserSettings:
-    settings = UserSettings.query.filter_by(user_id=user.id).first()
-    if not settings:
-        settings = UserSettings(
-            user_id=user.id,
-            min_rounds=DEFAULT_MIN_ROUNDS,
-            max_rounds=DEFAULT_MAX_ROUNDS,
-            reps_per_exercise=DEFAULT_REPS_PER_EXERCISE,
-        )
-        db.session.add(settings)
-        db.session.flush()
-    return settings
-
-
-def _session_reps_per_round(workout: WorkoutSession) -> int:
-    """Effective total reps per completed circuit round for this session."""
-    rpe = workout.reps_per_exercise or DEFAULT_REPS_PER_EXERCISE
-    return rpe * len(CIRCUIT)
-
-
-def _compute_target_rounds(min_r: int, max_r: int, energy_level: str) -> int:
-    """Adaptive target using tiered thirds of the min/max spread."""
-    spread = max_r - min_r
-    if energy_level == 'low':
-        lo = min_r
-        hi = min_r + math.floor(spread * 0.33)
-    elif energy_level == 'high':
-        lo = min_r + math.ceil(spread * 0.66)
-        hi = max_r
-    else:  # standard
-        lo = min_r + math.ceil(spread * 0.34)
-        hi = min_r + math.floor(spread * 0.66)
-    # Clamp and ensure valid range
-    lo = max(min_r, min(lo, max_r))
-    hi = max(min_r, min(hi, max_r))
-    if lo > hi:
-        lo, hi = min(lo, hi), max(lo, hi)
-    return random.randint(lo, hi)
 
 
 def _make_jwt(user: User) -> str:
@@ -184,73 +136,6 @@ def _current_user():
         return db.session.get(User, user_id)
     except pyjwt.PyJWTError:
         return None
-
-
-def _parse_session_day_context():
-    data = request.get_json(silent=True) or {}
-    date_str = request.args.get('date') or data.get('date')
-    tz_offset_raw = request.args.get('tzOffsetMinutes') or data.get('tzOffsetMinutes', 0)
-
-    if not date_str:
-        date_str = datetime.utcnow().date().isoformat()
-
-    try:
-        tz_offset_minutes = int(tz_offset_raw)
-        local_day = datetime.strptime(date_str, '%Y-%m-%d').date()
-    except (TypeError, ValueError):
-        return None, jsonify({'error': 'Invalid date context'}), 422
-
-    start_local = datetime(local_day.year, local_day.month, local_day.day)
-    start_utc = start_local + timedelta(minutes=tz_offset_minutes)
-    end_utc = start_utc + timedelta(days=1)
-
-    return {
-        'date': date_str,
-        'tz_offset_minutes': tz_offset_minutes,
-        'start_utc': start_utc,
-        'end_utc': end_utc,
-    }, None, None
-
-
-def _find_session_for_day(user_id: int, day_context):
-    return WorkoutSession.query.filter(
-        WorkoutSession.user_id == user_id,
-        WorkoutSession.created_at >= day_context['start_utc'],
-        WorkoutSession.created_at < day_context['end_utc'],
-    ).order_by(WorkoutSession.created_at.desc()).first()
-
-
-def _serialize_session(workout: WorkoutSession, date_str: str):
-    rpe = workout.reps_per_exercise or DEFAULT_REPS_PER_EXERCISE
-    effective_rpr = rpe * len(CIRCUIT)  # total reps per round for this session
-    total_reps = sum(s.reps for s in workout.sets)
-    target_reps = workout.target_pushups
-    target_rounds = workout.target_rounds or (target_reps // effective_rpr if effective_rpr else 0)
-    rounds_completed = total_reps // effective_rpr if effective_rpr else 0
-    movement_points = round(min(total_reps / target_reps * 100, 100), 1) if target_reps else 0
-
-    ordered_sets = sorted(workout.sets, key=lambda s: s.created_at)
-    return {
-        'session_id': workout.id,
-        'date': date_str,
-        'target_rounds': target_rounds,
-        'target_pushups': target_reps,
-        'reps_per_exercise': rpe,
-        'is_completed': workout.is_completed,
-        'total_reps': total_reps,
-        'rounds_completed': rounds_completed,
-        'movement_points': movement_points,
-        'sets': [
-            {
-                'id': s.id,
-                'reps': s.reps,
-                'exercise_type': s.exercise_type or 'pushups',
-                'created_at': s.created_at.isoformat(),
-            }
-            for s in ordered_sets
-        ],
-        'created_at': workout.created_at.isoformat(),
-    }
 
 
 # ----------------------------------------------------
@@ -298,10 +183,16 @@ def google_callback():
     return redirect(f"{FRONTEND_URL}/auth/callback#{jwt_token}")
 
 
-@app.route('/api/auth/logout')
-def auth_logout():
-    """JWT is stateless; the client drops the token. This endpoint exists for completeness."""
-    return jsonify({'message': 'Logged out'}), 200
+# Localhost sign-in without Google credentials. Needs an explicit opt-in and never exists on a real deployment.
+if IS_LOCAL and os.environ.get('DEV_LOGIN', '').lower() in ('1', 'true'):
+    @app.route('/api/auth/dev')
+    def dev_login():
+        user = User.query.filter_by(email='dev@localhost').first()
+        if not user:
+            user = User(username='Local Dev', email='dev@localhost')
+            db.session.add(user)
+            db.session.commit()
+        return redirect(f'{FRONTEND_URL}/auth/callback#{_make_jwt(user)}')
 
 
 @app.route('/api/auth/me')
@@ -325,347 +216,6 @@ def auth_me():
 
 
 # ----------------------------------------------------
-# AUTH & USER ROUTES
-# ----------------------------------------------------
-
-@app.route('/api/users', methods=['POST'])
-def create_user():
-    try:
-        data = UserCreate(**request.get_json(force=True))
-    except ValidationError as e:
-        return jsonify({'errors': e.errors()}), 422
-
-    if User.query.filter_by(email=data.email).first():
-        return jsonify({'error': 'Email already registered'}), 409
-
-    user = User(username=data.username, email=data.email)
-    db.session.add(user)
-    db.session.commit()
-    return jsonify({'id': user.id, 'username': user.username, 'email': user.email}), 201
-
-
-# ----------------------------------------------------
-# WORKOUT SESSION ROUTES
-# ----------------------------------------------------
-
-@app.route('/api/sessions/today', methods=['GET'])
-def get_today_session():
-    user = _current_user()
-    if not user:
-        return jsonify({'error': 'Unauthorized'}), 401
-
-    day_context, error_response, status_code = _parse_session_day_context()
-    if error_response:
-        return error_response, status_code
-
-    workout = _find_session_for_day(user.id, day_context)
-    if not workout:
-        settings = _get_or_create_settings(user)
-        db.session.commit()
-        return jsonify({
-            'date': day_context['date'],
-            'session': None,
-            'settings': {
-                'min_rounds': settings.min_rounds,
-                'max_rounds': settings.max_rounds,
-                'reps_per_exercise': settings.reps_per_exercise,
-            },
-        })
-
-    return jsonify(_serialize_session(workout, day_context['date']))
-
-@app.route('/api/sessions', methods=['GET'])
-def list_sessions():
-    user = _current_user()
-    if not user:
-        return jsonify({'error': 'Unauthorized'}), 401
-
-    try:
-        tz_offset_minutes = int(request.args.get('tzOffsetMinutes', 0))
-    except (TypeError, ValueError):
-        tz_offset_minutes = 0
-
-    workouts = (
-        WorkoutSession.query
-        .filter_by(user_id=user.id)
-        .order_by(WorkoutSession.created_at.asc())
-        .all()
-    )
-    return jsonify([
-        _serialize_session(w, (w.created_at - timedelta(minutes=tz_offset_minutes)).date().isoformat())
-        for w in workouts
-    ])
-
-
-@app.route('/api/sessions', methods=['POST'])
-def start_session():
-    user = _current_user()
-    if not user:
-        return jsonify({'error': 'Unauthorized'}), 401
-
-    day_context, error_response, status_code = _parse_session_day_context()
-    if error_response:
-        return error_response, status_code
-
-    existing_workout = _find_session_for_day(user.id, day_context)
-    if existing_workout:
-        return jsonify(_serialize_session(existing_workout, day_context['date'])), 200
-
-    data = request.get_json(silent=True) or {}
-    energy_level = data.get('energy_level', 'standard')
-    if energy_level not in ('low', 'standard', 'high'):
-        energy_level = 'standard'
-
-    settings = _get_or_create_settings(user)
-    target_rounds = _compute_target_rounds(settings.min_rounds, settings.max_rounds, energy_level)
-    reps_per_round = settings.reps_per_exercise * len(CIRCUIT)
-    target_pushups = target_rounds * reps_per_round
-    workout = WorkoutSession(
-        user_id=user.id,
-        target_pushups=target_pushups,
-        target_rounds=target_rounds,
-        reps_per_exercise=settings.reps_per_exercise,
-    )
-    db.session.add(workout)
-    db.session.commit()
-    return jsonify(_serialize_session(workout, day_context['date'])), 201
-
-
-@app.route('/api/sessions/<int:session_id>/sets', methods=['POST'])
-def log_pushup_set(session_id):
-    user = _current_user()
-    if not user:
-        return jsonify({'error': 'Unauthorized'}), 401
-
-    workout = db.session.get(WorkoutSession, session_id)
-    if not workout:
-        return jsonify({'error': 'Session not found'}), 404
-    if workout.user_id != user.id:
-        return jsonify({'error': 'Forbidden'}), 403
-
-    try:
-        data = SetCreate(**request.get_json(force=True))
-    except ValidationError as e:
-        return jsonify({'errors': e.errors()}), 422
-
-    # Idempotency: if this client_id was already recorded, return the existing result
-    if data.client_id:
-        existing_set = PushupSet.query.filter_by(client_id=data.client_id).first()
-        if existing_set:
-            total_reps = sum(s.reps for s in workout.sets)
-            return jsonify({
-                'set_id': existing_set.id,
-                'reps_logged': existing_set.reps,
-                'total_reps': total_reps,
-                'target_pushups': workout.target_pushups,
-                'session_completed': workout.is_completed,
-            }), 200
-
-    # Compute total BEFORE db.session.add to avoid SQLAlchemy autoflush double-counting
-    total_reps = sum(s.reps for s in workout.sets) + data.reps
-
-    pushup_set = PushupSet(session_id=session_id, reps=data.reps, client_id=data.client_id)
-    db.session.add(pushup_set)
-
-    if total_reps >= workout.target_pushups:
-        workout.is_completed = True
-
-    db.session.commit()
-    return jsonify({
-        'set_id': pushup_set.id,
-        'reps_logged': data.reps,
-        'total_reps': total_reps,
-        'target_pushups': workout.target_pushups,
-        'session_completed': workout.is_completed,
-    }), 201
-
-
-@app.route('/api/sessions/<int:session_id>/rounds', methods=['POST'])
-def log_round(session_id):
-    """Log one completed circuit round, writing discrete per-exercise set rows."""
-    user = _current_user()
-    if not user:
-        return jsonify({'error': 'Unauthorized'}), 401
-
-    workout = db.session.get(WorkoutSession, session_id)
-    if not workout:
-        return jsonify({'error': 'Session not found'}), 404
-    if workout.user_id != user.id:
-        return jsonify({'error': 'Forbidden'}), 403
-
-    try:
-        data = RoundCreate(**request.get_json(force=True, silent=True) or {})
-    except Exception as e:
-        return jsonify({'error': 'Invalid request body'}), 422
-
-    # Idempotency: check if this round was already recorded via first exercise's client_id
-    if data.client_id:
-        first_ck = f"{data.client_id}_{CIRCUIT[0]['exercise']}"
-        if PushupSet.query.filter_by(client_id=first_ck).first():
-            total_reps = sum(s.reps for s in workout.sets)
-            effective_rpr = _session_reps_per_round(workout)
-            target_rounds = workout.target_rounds or (workout.target_pushups // effective_rpr)
-            return jsonify({
-                'rounds_completed': total_reps // effective_rpr,
-                'target_rounds': target_rounds,
-                'movement_points': round(min(total_reps / workout.target_pushups * 100, 100), 1) if workout.target_pushups else 0,
-                'total_reps': total_reps,
-                'target_pushups': workout.target_pushups,
-                'is_completed': workout.is_completed,
-            }), 200
-
-    # Compute new totals before adding rows (avoids SQLAlchemy autoflush double-counting)
-    rpe = workout.reps_per_exercise or DEFAULT_REPS_PER_EXERCISE
-    effective_rpr = _session_reps_per_round(workout)
-    total_reps_before = sum(s.reps for s in workout.sets)
-    total_reps_after = total_reps_before + effective_rpr
-    target_rounds = workout.target_rounds or (workout.target_pushups // effective_rpr)
-    movement_points = round(min(total_reps_after / workout.target_pushups * 100, 100), 1) if workout.target_pushups else 0
-
-    # Write one row per exercise using this session's reps_per_exercise
-    for exercise in CIRCUIT:
-        ex_client_id = f"{data.client_id}_{exercise['exercise']}" if data.client_id else None
-        db.session.add(PushupSet(
-            session_id=session_id,
-            reps=rpe,
-            exercise_type=exercise['exercise'],
-            client_id=ex_client_id,
-        ))
-
-    if total_reps_after >= workout.target_pushups:
-        workout.is_completed = True
-
-    db.session.commit()
-    return jsonify({
-        'rounds_completed': total_reps_after // effective_rpr,
-        'target_rounds': target_rounds,
-        'movement_points': movement_points,
-        'total_reps': total_reps_after,
-        'target_pushups': workout.target_pushups,
-        'is_completed': workout.is_completed,
-    }), 201
-
-
-@app.route('/api/sessions/<int:session_id>', methods=['DELETE'])
-def delete_session(session_id):
-    """Delete a session and all its logged sets (allows re-picking energy level)."""
-    user = _current_user()
-    if not user:
-        return jsonify({'error': 'Unauthorized'}), 401
-
-    workout = db.session.get(WorkoutSession, session_id)
-    if not workout:
-        return jsonify({'error': 'Session not found'}), 404
-    if workout.user_id != user.id:
-        return jsonify({'error': 'Forbidden'}), 403
-
-    for s in list(workout.sets):
-        db.session.delete(s)
-    db.session.delete(workout)
-    db.session.commit()
-    return '', 204
-
-
-@app.route('/api/users/<int:user_id>/settings', methods=['GET'])
-def get_user_settings(user_id):
-    current = _current_user()
-    if not current:
-        return jsonify({'error': 'Unauthorized'}), 401
-    if current.id != user_id:
-        return jsonify({'error': 'Forbidden'}), 403
-
-    settings = _get_or_create_settings(current)
-    db.session.commit()
-    return jsonify({
-        'min_rounds': settings.min_rounds,
-        'max_rounds': settings.max_rounds,
-        'reps_per_exercise': settings.reps_per_exercise,
-    })
-
-
-@app.route('/api/users/<int:user_id>/settings', methods=['PUT'])
-def update_user_settings(user_id):
-    current = _current_user()
-    if not current:
-        return jsonify({'error': 'Unauthorized'}), 401
-    if current.id != user_id:
-        return jsonify({'error': 'Forbidden'}), 403
-
-    body = request.get_json(silent=True) or {}
-    try:
-        min_r = int(body.get('min_rounds', DEFAULT_MIN_ROUNDS))
-        max_r = int(body.get('max_rounds', DEFAULT_MAX_ROUNDS))
-        rpe   = int(body.get('reps_per_exercise', DEFAULT_REPS_PER_EXERCISE))
-    except (TypeError, ValueError):
-        return jsonify({'error': 'Settings values must be integers'}), 422
-
-    if min_r < 1 or max_r < 1:
-        return jsonify({'error': 'Round values must be at least 1'}), 422
-    if min_r > max_r:
-        return jsonify({'error': 'min_rounds must not exceed max_rounds'}), 422
-    if max_r > 50:
-        return jsonify({'error': 'max_rounds must not exceed 50'}), 422
-    if rpe < 1 or rpe > 100:
-        return jsonify({'error': 'reps_per_exercise must be between 1 and 100'}), 422
-
-    settings = _get_or_create_settings(current)
-    settings.min_rounds = min_r
-    settings.max_rounds = max_r
-    settings.reps_per_exercise = rpe
-    db.session.commit()
-    return jsonify({
-        'min_rounds': settings.min_rounds,
-        'max_rounds': settings.max_rounds,
-        'reps_per_exercise': settings.reps_per_exercise,
-    })
-
-
-@app.route('/api/users/<int:user_id>/stats', methods=['GET'])
-def get_user_stats(user_id):
-    current = _current_user()
-    if not current:
-        return jsonify({'error': 'Unauthorized'}), 401
-    if current.id != user_id:
-        return jsonify({'error': 'Forbidden'}), 403
-
-    user = db.session.get(User, user_id)
-    if not user:
-        return jsonify({'error': 'User not found'}), 404
-
-    completed_sessions = WorkoutSession.query.filter_by(
-        user_id=user_id, is_completed=True
-    ).all()
-
-    active_session = WorkoutSession.query.filter_by(
-        user_id=user_id, is_completed=False
-    ).order_by(WorkoutSession.created_at.desc()).first()
-
-    # Movement Points for today's active session (or 0 if none)
-    movement_points = 0.0
-    active_data = None
-    if active_session:
-        total_reps = sum(s.reps for s in active_session.sets)
-        reps_per_round = _session_reps_per_round(active_session)
-        target_rounds = active_session.target_rounds or (active_session.target_pushups // reps_per_round)
-        movement_points = round(
-            min(total_reps / active_session.target_pushups * 100, 100), 1
-        ) if active_session.target_pushups else 0.0
-        active_data = {
-            'id': active_session.id,
-            'target_rounds': target_rounds,
-            'rounds_completed': total_reps // reps_per_round,
-            'movement_points': movement_points,
-        }
-
-    return jsonify({
-        'user_id': user_id,
-        'movement_points': movement_points,
-        'total_sessions_completed': len(completed_sessions),
-        'active_session': active_data,
-    })
-
-
-# ----------------------------------------------------
 # AI COACH ROUTES
 # ----------------------------------------------------
 
@@ -673,6 +223,17 @@ def _get_coach_engine():
     """Load the AI SDK only for requests that need generation."""
     from coach import engine
     return engine
+
+
+def _coach_limit_response(user: User):
+    """Count this request against the usage caps; returns a 429 response when one is reached."""
+    limit = usage.claim(user.id)
+    if limit is None:
+        return None
+    response = jsonify({'error': limit.message, 'retry_after_seconds': limit.retry_after_seconds})
+    response.status_code = 429
+    response.headers['Retry-After'] = str(limit.retry_after_seconds)
+    return response
 
 
 def _serialize_coach_flow(flow: Flow):
@@ -702,6 +263,10 @@ def coach_chat():
     except ValidationError as e:
         return jsonify({'errors': e.errors(include_url=False, include_context=False)}), 422
 
+    limited = _coach_limit_response(user)
+    if limited:
+        return limited
+
     coach_engine = _get_coach_engine()
     try:
         result = coach_engine.chat(user.id, data)
@@ -720,6 +285,10 @@ def coach_create_flow():
         data = CreateFlowRequest.model_validate(request.get_json(silent=True))
     except ValidationError as e:
         return jsonify({'errors': e.errors(include_url=False, include_context=False)}), 422
+
+    limited = _coach_limit_response(user)
+    if limited:
+        return limited
 
     coach_engine = _get_coach_engine()
     try:

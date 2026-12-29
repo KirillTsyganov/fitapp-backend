@@ -1,7 +1,7 @@
 flask
 flask-cors
 flask-sqlalchemy
-pydantic[email]
+pydantic
 psycopg2-binary
 python-dotenv
 authlib

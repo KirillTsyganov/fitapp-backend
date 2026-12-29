@@ -1,4 +1,4 @@
-"""Google callback failure handling and per-session stats."""
+"""Google callback failure handling."""
 import os
 import sys
 import unittest
@@ -9,7 +9,7 @@ with patch.dict(os.environ, {'DATABASE_URL': 'sqlite://', 'JWT_SECRET_KEY': 'tes
     import index
 
 
-class AuthAndStatsTests(unittest.TestCase):
+class AuthCallbackTests(unittest.TestCase):
     def setUp(self):
         self.context = index.app.app_context()
         self.context.push()
@@ -45,19 +45,6 @@ class AuthAndStatsTests(unittest.TestCase):
         response = self.callback(return_value={'userinfo': info})
         self.assertTrue(response.location.startswith(f'{index.FRONTEND_URL}/auth/callback#'))
         self.assertEqual(len(index.User.query.filter_by(google_id='g1').one().username), 80)
-
-    def test_stats_use_the_sessions_own_reps_per_exercise(self):
-        user = index.User(username='Owner', email='owner@example.com')
-        index.db.session.add(user)
-        index.db.session.flush()
-        workout = index.WorkoutSession(user_id=user.id, target_pushups=40, target_rounds=2, reps_per_exercise=10)
-        index.db.session.add(workout)
-        index.db.session.flush()
-        index.db.session.add(index.PushupSet(session_id=workout.id, reps=20))
-        index.db.session.commit()
-        response = self.client.get(f'/api/users/{user.id}/stats',
-                                   headers={'Authorization': f'Bearer {index._make_jwt(user)}'})
-        self.assertEqual(response.json['active_session']['rounds_completed'], 1)
 
 
 if __name__ == '__main__':
