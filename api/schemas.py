@@ -47,6 +47,7 @@ class CoachWorkoutResponse(BaseModel):
     message: str
     diagnostic_needed: bool
     diagnostic_question: Optional[str] = None
+    quick_replies: Optional[List[str]] = None  # tappable answers to the question in `message`
     workout_summary: Optional[str] = None
     blocks: Optional[List[WorkoutBlock]] = None
 
