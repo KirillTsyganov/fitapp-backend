@@ -1,5 +1,6 @@
 """OpenAI orchestration: memory -> pre-checks -> structured generation -> post-validation."""
 import logging
+import time
 from typing import Callable
 
 from openai import OpenAI, OpenAIError
@@ -7,10 +8,13 @@ from openai import OpenAI, OpenAIError
 from schemas import ChatTurn, CoachChatRequest, CoachWorkoutResponse, CreateFlowRequest
 
 from . import memory, rules
-from .config import OPENAI_API_KEY, OPENAI_MODEL, OPENAI_REASONING_EFFORT, OPENAI_TIMEOUT_SECONDS
+from .config import (
+    OPENAI_API_KEY, OPENAI_MODEL, OPENAI_REASONING_EFFORT, OPENAI_TIMEOUT_SECONDS, OPENAI_TOTAL_BUDGET_SECONDS,
+)
 from .prompts import FEW_SHOT_MESSAGES, FLOW_MODE_INSTRUCTIONS, SYSTEM_PROMPT
 
 MAX_ATTEMPTS = 2
+MIN_ATTEMPT_SECONDS = 8  # not worth starting a corrective attempt with less time than this
 
 logger = logging.getLogger(__name__)
 
@@ -26,12 +30,13 @@ def _client() -> OpenAI:
     return OpenAI(api_key=OPENAI_API_KEY, timeout=OPENAI_TIMEOUT_SECONDS, max_retries=0)
 
 
-def _parse(client: OpenAI, messages: list[dict]) -> CoachWorkoutResponse:
+def _parse(client: OpenAI, messages: list[dict], timeout: float) -> CoachWorkoutResponse:
     try:
         completion = client.beta.chat.completions.parse(
             model=OPENAI_MODEL,
             messages=messages,
             response_format=CoachWorkoutResponse,
+            timeout=timeout,
             **({'reasoning_effort': OPENAI_REASONING_EFFORT} if OPENAI_REASONING_EFFORT else {}),
         )
     except OpenAIError as exc:
@@ -95,8 +100,13 @@ def _generate(
     ]
 
     client = _client()
-    for _ in range(MAX_ATTEMPTS):
-        response = _parse(client, messages)
+    deadline = time.monotonic() + OPENAI_TOTAL_BUDGET_SECONDS
+    for attempt in range(MAX_ATTEMPTS):
+        remaining = deadline - time.monotonic()
+        if attempt and remaining < MIN_ATTEMPT_SECONDS:
+            logger.warning('No time left for a corrective coach attempt')
+            break
+        response = _parse(client, messages, min(OPENAI_TIMEOUT_SECONDS, remaining))
         violations = validate(response)
         if not violations:
             return response

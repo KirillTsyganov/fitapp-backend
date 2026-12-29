@@ -12,6 +12,7 @@ load_dotenv('.env.local')  # first loaded wins: Vercel local overrides .env
 load_dotenv('.env')
 
 import jwt as pyjwt
+from authlib.integrations.base_client import OAuthError
 from authlib.integrations.flask_client import OAuth
 from flask import Flask, jsonify, redirect, request, url_for
 from flask_cors import CORS
@@ -30,7 +31,6 @@ CIRCUIT = [
     {'exercise': 'pushups', 'reps': 20},
     {'exercise': 'lunges',  'reps': 20},
 ]
-REPS_PER_ROUND = sum(e['reps'] for e in CIRCUIT)  # 40
 
 # --- Config ---
 JWT_SECRET = os.environ.get('JWT_SECRET_KEY', 'dev-only-jwt-secret')        # JWT signing
@@ -267,14 +267,20 @@ def google_login():
 @app.route('/api/auth/google/callback')
 def google_callback():
     """Google redirects here after user consents. Issues a JWT to the frontend."""
-    token = google.authorize_access_token()
+    login_failed = redirect(f'{FRONTEND_URL}/login?error=google')
+    try:
+        token = google.authorize_access_token()
+    except OAuthError as exc:  # consent cancelled, or the login state expired
+        app.logger.warning('Google sign-in failed: %s', exc.error)
+        return login_failed
     userinfo = token.get('userinfo')
-    if not userinfo:
-        return jsonify({'error': 'Failed to retrieve user info from Google'}), 400
+    # Accounts are linked by email below, so never trust an address Google has not verified.
+    if not userinfo or not userinfo.get('email') or userinfo.get('email_verified') is False:
+        return login_failed
 
     google_id = userinfo['sub']
     email = userinfo['email']
-    name = userinfo.get('name', email.split('@')[0])
+    name = (userinfo.get('name') or email.split('@')[0])[:80]  # users.username is VARCHAR(80)
 
     # Find by google_id first, then fall back to email (links existing accounts)
     user = User.query.filter_by(google_id=google_id).first()
@@ -639,14 +645,15 @@ def get_user_stats(user_id):
     active_data = None
     if active_session:
         total_reps = sum(s.reps for s in active_session.sets)
-        target_rounds = active_session.target_rounds or (active_session.target_pushups // REPS_PER_ROUND)
+        reps_per_round = _session_reps_per_round(active_session)
+        target_rounds = active_session.target_rounds or (active_session.target_pushups // reps_per_round)
         movement_points = round(
             min(total_reps / active_session.target_pushups * 100, 100), 1
         ) if active_session.target_pushups else 0.0
         active_data = {
             'id': active_session.id,
             'target_rounds': target_rounds,
-            'rounds_completed': total_reps // REPS_PER_ROUND,
+            'rounds_completed': total_reps // reps_per_round,
             'movement_points': movement_points,
         }
 

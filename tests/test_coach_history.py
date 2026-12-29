@@ -26,7 +26,7 @@ class CoachHistoryTests(unittest.TestCase):
         snapshot = memory.UserSnapshot({}, {}, {}, 0, None)
         captured = []
 
-        def parse(_client, messages):
+        def parse(_client, messages, timeout):
             captured.extend(messages)
             return object()
 
