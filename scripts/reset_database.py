@@ -1,35 +1,59 @@
 #!/usr/bin/env python3
 """Start the database from a clean slate: delete every table except `users`, then create the current ones.
 
-    DATABASE_URL='postgresql://...' python scripts/reset_database.py            # only shows what would go
-    DATABASE_URL='postgresql://...' python scripts/reset_database.py --delete   # asks, then deletes for good
+    python scripts/reset_database.py            # only shows what would go
+    python scripts/reset_database.py --delete   # asks, then deletes for good
+
+The connection comes from the variables Vercel and Neon provide (see find_database), read from the shell first,
+then `.env.local`, then `.env`.
 
 Accounts are kept because sign-in tokens refer to user ids; new ids could give an old token to someone else.
 """
 import os
 import sys
 
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'api')))
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+sys.path.insert(0, os.path.join(ROOT, 'api'))
 
-from sqlalchemy import MetaData, create_engine, func, select
+from dotenv import dotenv_values
+from sqlalchemy import URL, MetaData, create_engine, func, select
 
 from database import normalize_url
 from models import db
 
 KEEP = {'users'}
+# DATABASE_URL first: it is the one the app itself uses.
+URL_NAMES = ('DATABASE_URL', 'POSTGRES_URL', 'DATABASE_URL_UNPOOLED', 'POSTGRES_URL_NON_POOLING')
+PART_NAMES = (('PGHOST', 'PGUSER', 'PGPASSWORD', 'PGDATABASE'),
+              ('POSTGRES_HOST', 'POSTGRES_USER', 'POSTGRES_PASSWORD', 'POSTGRES_DATABASE'))
+
+
+def find_database(sources):
+    """Return (connection URL, variable used) from the first source that has one, or None. Sources are never mixed."""
+    for values in sources:
+        for name in URL_NAMES:
+            if values.get(name):
+                return normalize_url(values[name]), name
+        for names in PART_NAMES:
+            host, user, password, database = (values.get(name) for name in names)
+            if host and user and password and database:
+                return URL.create('postgresql+psycopg2', user, password, host, database=database,
+                                  query={'sslmode': 'require'}), names[0]
+    return None
 
 
 def main() -> int:
-    url = os.environ.get('DATABASE_URL')
-    if not url:
-        print('Set DATABASE_URL to the database to reset.', file=sys.stderr)
+    found = find_database([os.environ, *(dotenv_values(os.path.join(ROOT, name)) for name in ('.env.local', '.env'))])
+    if not found:
+        print(f"No database found. Put one of these in {os.path.join(ROOT, '.env')}: {', '.join(URL_NAMES)}", file=sys.stderr)
         return 2
-    engine = create_engine(normalize_url(url))
+    url, source = found
+    engine = create_engine(url)
     existing = MetaData()
     existing.reflect(engine)
     doomed = [t for t in existing.sorted_tables if t.name not in KEEP]
 
-    print(f'Database: {engine.url.host or engine.url.database} / {engine.url.database}')
+    print(f'Database: {engine.url.host or engine.url.database} / {engine.url.database} (from {source})')
     with engine.connect() as connection:
         for table in existing.sorted_tables:
             rows = connection.scalar(select(func.count()).select_from(table))

@@ -8,7 +8,9 @@ import unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 sys.path.insert(0, os.path.join(ROOT, 'api'))
+sys.path.insert(0, os.path.join(ROOT, 'scripts'))
 from database import normalize_url
+from reset_database import find_database
 
 
 class ResetTests(unittest.TestCase):
@@ -48,6 +50,18 @@ class ResetTests(unittest.TestCase):
         self.assertEqual(self.tables(), {'users', 'flows', 'flow_customizations', 'workout_logs', 'exercise_logs', 'coach_requests'})
         self.assertEqual(self.sql('SELECT id, username FROM users'), [(7, 'Owner')])
         self.assertEqual(self.sql('SELECT count(*) FROM flows'), [(0,)])
+
+    def test_finds_the_variables_vercel_provides(self):
+        def found(*sources):
+            url, name = find_database(sources)
+            return (url if isinstance(url, str) else url.render_as_string(hide_password=False)), name
+        self.assertEqual(found({'POSTGRES_URL': 'postgres://u:p@h/other', 'DATABASE_URL': 'postgres://u:p@h/db'}),
+                         ('postgresql+psycopg2://u:p@h/db', 'DATABASE_URL'))
+        self.assertEqual(found({'DATABASE_URL': ''}, {'POSTGRES_URL': 'postgres://u:p@h/db'}),
+                         ('postgresql+psycopg2://u:p@h/db', 'POSTGRES_URL'))
+        self.assertEqual(found({'PGHOST': 'h', 'PGUSER': 'u', 'PGPASSWORD': 'p@/', 'PGDATABASE': 'db'}),
+                         ('postgresql+psycopg2://u:p%40%2F@h/db?sslmode=require', 'PGHOST'))
+        self.assertIsNone(find_database([{}, {'PGHOST': 'h'}]))
 
     def test_url_forms(self):
         expected = 'postgresql+psycopg2://u:p@h/db?sslmode=require'

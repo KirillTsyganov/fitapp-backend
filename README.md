@@ -48,9 +48,13 @@ there is no migration tool.
 Deletes every table except `users`, then creates the current ones. The first command only shows what would go.
 
 ```sh
-DATABASE_URL='postgresql://...' python scripts/reset_database.py
-DATABASE_URL='postgresql://...' python scripts/reset_database.py --delete
+python scripts/reset_database.py
+python scripts/reset_database.py --delete
 ```
+
+It uses the connection variables from Vercel or Neon (`DATABASE_URL`, `POSTGRES_URL`, or `PGHOST` and the rest) in the
+shell, `.env.local` or `.env`. Remove `DATABASE_URL` from those files afterwards: the local server uses it too, and
+would work on the live database.
 
 ## From routine to body balance
 
