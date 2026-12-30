@@ -47,29 +47,27 @@ class CoachWorkoutResponse(BaseModel):
     message: str
     diagnostic_needed: bool
     diagnostic_question: Optional[str] = None
-    quick_replies: Optional[List[str]] = None  # tappable answers to the question in `message`
     workout_summary: Optional[str] = None
     blocks: Optional[List[WorkoutBlock]] = None
 
-class ChatTurn(BaseModel):
-    role: Literal['user', 'assistant']
-    content: str = Field(..., min_length=1, max_length=2000)
+class CoachReply(CoachWorkoutResponse):
+    """One chat reply. `blocks` is filled only to create a flow the user has agreed to."""
+    proposed_exercises: Optional[List[str]] = None  # names listed in `message` for the user to confirm or change
+    conversation_title: Optional[str] = None  # null keeps the current title
 
 class CoachChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=2000)
-    history: List[ChatTurn] = Field(default_factory=list, max_length=12)
-    target_duration_minutes: Optional[int] = Field(None, ge=MIN_MINUTES, le=MAX_MINUTES)
-    structure_preference: Optional[Literal["linear", "circuit"]] = None
+    conversation_id: Optional[int] = None  # omitted: start a new conversation
 
-class CreateFlowRequest(BaseModel):
-    history: List[ChatTurn] = Field(default_factory=list, max_length=12)
-    target_focus: str = Field(..., min_length=2, max_length=120)  # e.g. "hamstrings", "shoulder mobility"
-    # A guide, not an exact bracket; when omitted the coach picks a length from the conversation and history.
-    target_duration_minutes: Optional[int] = Field(None, ge=MIN_MINUTES, le=MAX_MINUTES)
-    structure_preference: Optional[Literal["linear", "circuit"]] = None
+    @field_validator('message')
+    @classmethod
+    def not_blank(cls, value):
+        if not value.strip():
+            raise ValueError('Write a message first')
+        return value.strip()
 
 class SaveFlowRequest(BaseModel):
-    """Keep a routine the coach already wrote in chat, without generating another one."""
+    """Save a finished routine, such as an exercise entered by hand, without using the AI."""
     routine: CoachWorkoutResponse
 
 class ExerciseCustomization(BaseModel):

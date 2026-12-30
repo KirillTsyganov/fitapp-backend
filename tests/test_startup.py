@@ -26,9 +26,9 @@ class StartupTests(unittest.TestCase):
         client = index.app.test_client()
         class CoachError(Exception):
             pass
-        fake = SimpleNamespace(CoachError=CoachError, chat=lambda user_id, data: SimpleNamespace(
-            model_dump=lambda **kwargs: {'message': f'{user_id}: {data.message}'}
-        ))
+        def refuse(*args, **kwargs):
+            raise CoachError('No.')
+        fake = SimpleNamespace(CoachError=CoachError, chat=refuse)
         with patch.object(index, '_get_coach_engine', return_value=fake) as get_engine, \
              patch.object(index.usage, 'claim', return_value=None):
             with patch.object(index, '_current_user', return_value=None):
@@ -37,14 +37,13 @@ class StartupTests(unittest.TestCase):
                 self.assertEqual(client.post('/api/coach/chat', json={'message': ''}).status_code, 422)
                 self.assertEqual(get_engine.call_count, 0)
                 response = client.post('/api/coach/chat', json={'message': 'Hello'})
-                self.assertEqual(response.status_code, 200)
-                self.assertEqual(response.json['message'], '7: Hello')
+                self.assertEqual(response.status_code, 502)
                 self.assertEqual(get_engine.call_count, 1)
 
     def test_coach_errors_remain_client_safe(self):
         class CoachError(Exception):
             pass
-        def fail(*args):
+        def fail(*args, **kwargs):
             raise CoachError('Coach service is unavailable.')
         fake = SimpleNamespace(CoachError=CoachError, chat=fail)
         with patch.object(index, '_current_user', return_value=SimpleNamespace(id=7)), \

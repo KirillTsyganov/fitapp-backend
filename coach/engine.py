@@ -1,22 +1,22 @@
 """OpenAI orchestration: memory -> pre-checks -> structured generation -> post-validation."""
 import logging
 import time
+from datetime import datetime
 from typing import Callable
 
 from openai import OpenAI, OpenAIError
 
-from schemas import ChatTurn, CoachChatRequest, CoachWorkoutResponse, CreateFlowRequest
+from schemas import CoachReply
 
 from . import memory, rules
 from .config import (
     OPENAI_API_KEY, OPENAI_MAX_OUTPUT_TOKENS, OPENAI_MODEL, OPENAI_REASONING_EFFORT, OPENAI_TIMEOUT_SECONDS,
     OPENAI_TOTAL_BUDGET_SECONDS,
 )
-from .prompts import (
-    CHAT_FEW_SHOT_MESSAGES, CHAT_MODE_INSTRUCTIONS, FEW_SHOT_MESSAGES, FLOW_MODE_INSTRUCTIONS, SYSTEM_PROMPT,
-)
+from .prompts import CHAT_INSTRUCTIONS, FEW_SHOT_MESSAGES, SYSTEM_PROMPT
 
 MAX_ATTEMPTS = 2
+RESUMED_AFTER_HOURS = 12
 MIN_ATTEMPT_SECONDS = 8  # not worth starting a corrective attempt with less time than this
 
 logger = logging.getLogger(__name__)
@@ -33,12 +33,12 @@ def _client() -> OpenAI:
     return OpenAI(api_key=OPENAI_API_KEY, timeout=OPENAI_TIMEOUT_SECONDS, max_retries=0)
 
 
-def _parse(client: OpenAI, messages: list[dict], timeout: float) -> CoachWorkoutResponse:
+def _parse(client: OpenAI, messages: list[dict], timeout: float) -> CoachReply:
     try:
         completion = client.beta.chat.completions.parse(
             model=OPENAI_MODEL,
             messages=messages,
-            response_format=CoachWorkoutResponse,
+            response_format=CoachReply,
             timeout=timeout,
             max_completion_tokens=OPENAI_MAX_OUTPUT_TOKENS,
             **({'reasoning_effort': OPENAI_REASONING_EFFORT} if OPENAI_REASONING_EFFORT else {}),
@@ -56,45 +56,41 @@ def _parse(client: OpenAI, messages: list[dict], timeout: float) -> CoachWorkout
 
 
 def _build_context_message(
-    snapshot: memory.UserSnapshot,
-    duration_minutes: int | None,
-    target_focus: str | None,
-    structure: str | None = None,
+    snapshot: memory.UserSnapshot, title: str | None = None, last_active: datetime | None = None,
 ) -> str:
-    constraints = rules.pre_generation_constraints(snapshot, target_focus)
+    constraints = rules.pre_generation_constraints(snapshot)
     parts = [
         memory.format_context(snapshot),
         '',
         '## Constraints',
         *(f'- {c}' for c in constraints or ['none']),
         '',
-        '## Session parameters',
-        f'- Time available: about {duration_minutes} minutes' if duration_minutes else '- Time available: not specified',
-        f'- Preferred structure: {structure}' if structure else '- Preferred structure: not specified (you choose)',
+        '## Conversation',
+        f'- Current title: {title}' if title else '- New conversation, no title yet',
     ]
+    if last_active:
+        hours = (datetime.utcnow() - last_active).total_seconds() / 3600
+        if hours >= RESUMED_AFTER_HOURS:
+            ago = f'{hours / 24:.0f} days' if hours >= 48 else f'{hours:.0f} hours'
+            parts.append(f'- They are returning to this chat after {ago}: soreness, time or plans from then may be out of date')
     return '\n'.join(parts)
 
 
 def _generate(
     user_id: int,
     user_message: str,
-    duration_minutes: int | None,
-    validate: Callable[[CoachWorkoutResponse], list[str]],
-    target_focus: str | None = None,
-    flow_mode: bool = False,
-    structure: str | None = None,
-    history: list[ChatTurn] | None = None,
-) -> CoachWorkoutResponse:
+    validate: Callable[[CoachReply], list[str]],
+    history: list[dict] | None = None,
+    title: str | None = None,
+    last_active: datetime | None = None,
+) -> CoachReply:
     snapshot = memory.get_user_snapshot(user_id)
-    context = _build_context_message(snapshot, duration_minutes, target_focus, structure)
-
     messages = [
         {'role': 'system', 'content': SYSTEM_PROMPT},
         *FEW_SHOT_MESSAGES,
-        *([] if flow_mode else CHAT_FEW_SHOT_MESSAGES),
-        {'role': 'system', 'content': context},
-        {'role': 'system', 'content': FLOW_MODE_INSTRUCTIONS if flow_mode else CHAT_MODE_INSTRUCTIONS},
-        *[{'role': turn.role, 'content': turn.content} for turn in history or []],
+        {'role': 'system', 'content': _build_context_message(snapshot, title, last_active)},
+        {'role': 'system', 'content': CHAT_INSTRUCTIONS},
+        *(history or []),
         {'role': 'user', 'content': user_message},
     ]
 
@@ -115,38 +111,23 @@ def _generate(
             {'role': 'assistant', 'content': response.model_dump_json()},
             {
                 'role': 'user',
-                'content': 'The workout broke these rules; return a corrected full response:\n'
+                'content': '(From the app, not the user) The reply broke these rules; return a corrected full reply and do not mention the correction:\n'
                 + '\n'.join(f'- {v}' for v in violations),
             },
         ]
     raise CoachError('Could not produce a workout that passes safety checks.')
 
 
-def chat(user_id: int, req: CoachChatRequest) -> CoachWorkoutResponse:
-    result = _generate(
-        user_id, req.message, req.target_duration_minutes,
-        validate=rules.validate_workout,
-        structure=req.structure_preference,
-        history=req.history,
+def chat(
+    user_id: int, message: str, history: list[dict], title: str | None = None,
+    last_active: datetime | None = None, may_create: bool = False,
+) -> CoachReply:
+    """Answer one message. The reply has `blocks` only when it creates a flow, which needs `may_create`."""
+    reply = _generate(
+        user_id, message, validate=lambda r: rules.validate_reply(r, may_create),
+        history=history, title=title, last_active=last_active,
     )
-    if result.blocks:
-        result.estimated_total_minutes = rules.total_minutes(result)
-    return result
-
-
-def generate_flow(user_id: int, req: CreateFlowRequest) -> CoachWorkoutResponse:
-    target_focus = ' '.join(req.target_focus.split())
-    result = _generate(
-        user_id,
-        f'Create a flow targeting: {target_focus}.'
-        + (f' I have about {req.target_duration_minutes} minutes.' if req.target_duration_minutes else ''),
-        req.target_duration_minutes,
-        validate=lambda r: rules.validate_flow(r, req.target_duration_minutes),
-        target_focus=target_focus,
-        flow_mode=True,
-        structure=req.structure_preference,
-        history=req.history,
-    )
-    # The runner plays exactly this timeline, so report it rather than the model's own estimate.
-    result.estimated_total_minutes = rules.total_minutes(result)
-    return result
+    if reply.blocks:
+        # The runner plays exactly this timeline, so report it rather than the model's own estimate.
+        reply.estimated_total_minutes = rules.total_minutes(reply)
+    return reply

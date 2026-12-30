@@ -201,7 +201,7 @@ class WorkoutTests(unittest.TestCase):
 class SchemaTests(unittest.TestCase):
     def test_response_schema_is_accepted_by_the_openai_sdk(self):
         from openai.lib._parsing._completions import type_to_response_format_param
-        schema = type_to_response_format_param(prompts.CoachWorkoutResponse)
+        schema = type_to_response_format_param(prompts.CoachReply)
         text = str(schema)
         self.assertIn('upper_back', text)
         self.assertNotIn("'default'", text)

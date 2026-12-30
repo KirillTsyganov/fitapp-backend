@@ -53,7 +53,7 @@ class TimelineTests(unittest.TestCase):
 class ValidationTests(unittest.TestCase):
     def test_missing_allocated_seconds_is_rejected(self):
         r = flow([WorkoutBlock(block_name='Prep / Dynamic Flow', exercises=[ex('A', allocated=0, rest=None)])])
-        self.assertTrue(any('allocated_seconds' in v for v in rules.validate_workout(r)))
+        self.assertTrue(any('allocated_seconds' in v for v in rules.validate_flow(r)))
 
     def test_time_outside_tolerance_is_rejected(self):
         r = flow([WorkoutBlock(block_name='Prep / Dynamic Flow', exercises=[ex('A', sets=3)])])
@@ -74,10 +74,10 @@ class ValidationTests(unittest.TestCase):
 
     def test_exercises_must_name_a_body_area(self):
         r = flow([WorkoutBlock(block_name='Prep / Dynamic Flow', exercises=[ex('A', primary_areas=[])])])
-        self.assertTrue(any('primary_areas' in v for v in rules.validate_workout(r)))
+        self.assertTrue(any('primary_areas' in v for v in rules.validate_flow(r)))
         breathing = r.blocks[0].exercises[0]
         breathing.modality = 'yoga'
-        self.assertEqual(rules.validate_workout(r), [])
+        self.assertEqual(rules.validate_flow(r), [])
 
     def test_only_the_final_exercise_may_omit_rest(self):
         r = flow([WorkoutBlock(block_name='Prep / Dynamic Flow', exercises=[ex('A', rest=None), ex('B', rest=None)])])
@@ -93,7 +93,7 @@ class ValidationTests(unittest.TestCase):
     def test_circuit_requires_matching_rounds(self):
         r = flow([WorkoutBlock(block_name='Primary Skill / Strength', structure='circuit',
                                exercises=[ex('A', sets=2), ex('B', sets=3)])])
-        self.assertTrue(any('same sets' in v for v in rules.validate_workout(r)))
+        self.assertTrue(any('same sets' in v for v in rules.validate_flow(r)))
 
 
 if __name__ == '__main__':

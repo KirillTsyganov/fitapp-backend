@@ -1,14 +1,13 @@
 """Deterministic guardrails run before (constraints) and after (validation) LLM generation."""
 import re
 
-from schemas import CoachWorkoutResponse
+from schemas import CoachReply, CoachWorkoutResponse
 
 from .memory import UserSnapshot
 
 HEAVY_PRESS_MIN_RPE = 7
 HIGH_VOLUME_MIN_SETS = 3
 SHORT_REST_HOURS = 12
-SAME_FOCUS_WINDOW_HOURS = 24
 # The requested time is a guide: only a routine that clearly misses it is sent back.
 FLOW_TIME_TOLERANCE_PERCENT = 25
 FLOW_TIME_MIN_TOLERANCE_SECONDS = 120
@@ -35,7 +34,7 @@ _STRAIGHT_ARM = re.compile(
 _HAS_NUMBER = re.compile(r'\d')
 
 
-def pre_generation_constraints(snapshot: UserSnapshot, target_focus: str | None = None) -> list[str]:
+def pre_generation_constraints(snapshot: UserSnapshot) -> list[str]:
     """Hard constraints derived from user state, injected into the prompt."""
     constraints = []
     for area, load in snapshot.areas.items():
@@ -50,15 +49,6 @@ def pre_generation_constraints(snapshot: UserSnapshot, target_focus: str | None 
         constraints.append(
             f'Last strength work was {hours:.0f}h ago: keep the next routine low intensity (mobility, yoga, light technique work).'
         )
-    if target_focus:
-        wanted = target_focus.lower()
-        for flow in snapshot.recent_flows:
-            past = flow.target_focus.lower()
-            if flow.hours_ago < SAME_FOCUS_WINDOW_HOURS and (wanted in past or past in wanted):
-                constraints.append(
-                    f"A '{flow.target_focus}' flow was generated {flow.hours_ago:.0f}h ago: vary exercise selection "
-                    f"and do not repeat: {', '.join(flow.exercises) or 'n/a'}."
-                )
     return constraints
 
 
@@ -143,15 +133,26 @@ def _exercise_violations(response: CoachWorkoutResponse, require_rpe: bool = Tru
     return violations
 
 
-def validate_workout(response: CoachWorkoutResponse) -> list[str]:
-    """Chat validation: replies without blocks are valid; otherwise check every exercise."""
-    if not response.blocks:
+def validate_reply(reply: CoachReply, may_create: bool) -> list[str]:
+    """Chat validation. `may_create`: exercises were listed since the last flow, so the user had a chance to agree."""
+    if not reply.blocks:
+        text = reply.message.casefold()
+        missing = [name for name in reply.proposed_exercises or [] if name.casefold() not in text]
+        if missing:
+            return [f'"message" must list every proposed exercise by the same name; missing: {", ".join(missing)}.']
         return []
-    return _exercise_violations(response)
+    if reply.diagnostic_needed:
+        return ['Leave blocks null until the safety question is answered.']
+    if not may_create:
+        return ['Do not create a flow yet: set blocks to null, list the exercises in "message" and in '
+                'proposed_exercises, and ask whether they are happy with them.']
+    if not reply.flow_name.strip() or not reply.target_focus.strip():
+        return ['A flow needs flow_name and target_focus.']
+    return validate_flow(reply, reply.estimated_total_minutes)
 
 
 def saved_routine_violations(response: CoachWorkoutResponse) -> list[str]:
-    """A routine sent by the client, from chat or entered by hand: chat rules (effort is optional) plus size limits."""
+    """A routine sent by the client, such as one entered by hand: the usual rules (effort is optional) plus size limits."""
     exercises = [ex for block in response.blocks or [] for ex in block.exercises]
     if not exercises or not response.flow_name.strip() or not response.target_focus.strip():
         return ['A routine needs a name, a focus and at least one exercise.']
@@ -163,9 +164,7 @@ def saved_routine_violations(response: CoachWorkoutResponse) -> list[str]:
 
 
 def validate_flow(response: CoachWorkoutResponse, target_minutes: int | None = None) -> list[str]:
-    """Flows never defer to a diagnostic question; blocks, exercises and time bounds must pass."""
-    if response.diagnostic_needed:
-        return ['diagnostic_needed must be false for flows: assume baseline readiness and return all blocks.']
+    """Blocks, exercises and time bounds must pass."""
     if not response.blocks:
         return ['blocks are required for a flow.']
 
@@ -189,7 +188,7 @@ def validate_flow(response: CoachWorkoutResponse, target_minutes: int | None = N
         violations.append(
             f'Computed session time is {total}s ({total / 60:.1f} min): sum of sets x allocated_seconds, '
             f'rest_seconds after every set except the last, and {TRANSITION_BUFFER_SECONDS}s per exercise change. '
-            f'The user has about {target_minutes} minutes, so aim for {target_seconds - tolerance}-{target_seconds + tolerance}s. '
+            f'It should take about {target_minutes} minutes, so aim for {target_seconds - tolerance}-{target_seconds + tolerance}s. '
             'Adjust sets, allocated_seconds or rest_seconds, or remove an exercise.'
         )
     return violations

@@ -62,14 +62,13 @@ class UsageTests(unittest.TestCase):
         self.assertIsNone(usage.claim(self.user_id))
         self.assertEqual(CoachRequest.query.count(), 1)
 
-    def test_both_ai_endpoints_return_429_without_calling_the_engine(self):
+    def test_chat_returns_429_without_calling_the_engine(self):
         self.add(self.user_id, 4, hours=1)
         with patch.object(index, '_get_coach_engine') as get_engine:
-            for path, body in (('chat', {'message': 'Hi'}), ('flow', {'target_focus': 'hips'})):
-                response = index.app.test_client().post(f'/api/coach/{path}', json=body, headers=self.headers)
-                self.assertEqual(response.status_code, 429)
-                self.assertIn('coach limit', response.json['error'])
-                self.assertEqual(response.headers['Retry-After'], str(response.json['retry_after_seconds']))
+            response = index.app.test_client().post('/api/coach/chat', json={'message': 'Hi'}, headers=self.headers)
+            self.assertEqual(response.status_code, 429)
+            self.assertIn('coach limit', response.json['error'])
+            self.assertEqual(response.headers['Retry-After'], str(response.json['retry_after_seconds']))
             get_engine.assert_not_called()
 
     def test_invalid_requests_are_not_counted(self):

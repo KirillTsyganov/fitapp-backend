@@ -27,7 +27,7 @@ With PostgreSQL or on Vercel, `JWT_SECRET_KEY` and `SECRET_KEY` are required and
 | `COACH_TOTAL_PER_DAY`      | 400     | requests by all users per rolling 24 hours |
 | `OPENAI_MAX_OUTPUT_TOKENS` | 8000    | output ceiling per OpenAI call             |
 
-A chat message or a generated routine is one request; each can use up to two OpenAI calls.
+Each chat message is one request and can use up to two OpenAI calls.
 
 ## Tables
 
@@ -36,6 +36,8 @@ A chat message or a generated routine is one request; each can use up to two Ope
 | `users`               | accounts, linked to Google sign-in           |
 | `flows`               | AI-generated routines (original, unmodified) |
 | `flow_customizations` | user order and exercise edits per flow       |
+| `coach_conversations` | saved coach chats, with a title             |
+| `coach_messages`      | their messages, linked to any flow created   |
 | `coach_requests`      | last 24 hours of AI requests, for usage caps |
 | `workout_logs`        | one row per performed routine: time, completed or stopped early, flow |
 | `exercise_logs`       | what was done in it: sets, active time, body areas |

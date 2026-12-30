@@ -26,7 +26,7 @@ class EngineBudgetTests(unittest.TestCase):
              patch.object(engine, 'OPENAI_TOTAL_BUDGET_SECONDS', 52), \
              patch.object(engine.time, 'monotonic', side_effect=lambda: clock[0]):
             with self.assertRaises(engine.CoachError):
-                engine._generate(1, 'hi', None, validate=lambda r: ['bad'])
+                engine._generate(1, 'hi', validate=lambda r: ['bad'])
         return timeouts
 
     def test_corrective_attempt_is_shortened_to_the_remaining_budget(self):

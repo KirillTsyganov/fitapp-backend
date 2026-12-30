@@ -87,6 +87,39 @@ class ExerciseLog(db.Model):
     workout = db.relationship('WorkoutLog', back_populates='exercises')
 
 
+class Conversation(db.Model):
+    """A chat with the coach that the user can reopen and continue."""
+    __tablename__ = 'coach_conversations'
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False, index=True)
+    title = db.Column(db.String(80), nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+    messages = db.relationship(
+        'ChatMessage', back_populates='conversation', cascade='all, delete-orphan', order_by='ChatMessage.id',
+    )
+
+
+class ChatMessage(db.Model):
+    __tablename__ = 'coach_messages'
+
+    id = db.Column(db.Integer, primary_key=True)
+    conversation_id = db.Column(
+        db.Integer, db.ForeignKey('coach_conversations.id', ondelete='CASCADE'), nullable=False, index=True)
+    role = db.Column(db.String(10), nullable=False)  # user or assistant
+    content = db.Column(db.Text, nullable=False)
+    lists_exercises = db.Column(db.Boolean, default=False, nullable=False)  # a proposal the user can confirm
+    flow_id = db.Column(db.Integer, db.ForeignKey('flows.id', ondelete='SET NULL'), nullable=True, index=True)
+    # What the created flow contained, for the coach; it outlives the flow itself.
+    flow_summary = db.Column(db.Text, nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+    conversation = db.relationship('Conversation', back_populates='messages')
+    flow = db.relationship('Flow', backref=db.backref('chat_messages', lazy=True))
+
+
 class CoachRequest(db.Model):
     """One row per AI request, used only to enforce usage caps; old rows are deleted."""
     __tablename__ = 'coach_requests'

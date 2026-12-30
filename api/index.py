@@ -18,12 +18,13 @@ from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
+import conversations
 import usage
 import workouts
 from database import normalize_url
-from models import db, AnimationGap, User, Flow, FlowCustomization, WorkoutLog
+from models import db, AnimationGap, ChatMessage, Conversation, User, Flow, FlowCustomization, WorkoutLog
 from schemas import (
-    CoachChatRequest, CoachWorkoutResponse, CreateFlowRequest, FlowRecordResponse, FlowCustomizationUpdate,
+    CoachChatRequest, CoachWorkoutResponse, FlowRecordResponse, FlowCustomizationUpdate,
     ActivityCreate, AnimationGapReport, SaveFlowRequest, WorkoutLogCreate,
 )
 from vercel_path import RestoreVercelPath
@@ -238,58 +239,102 @@ def coach_chat():
     except ValidationError as e:
         return jsonify({'errors': e.errors(include_url=False, include_context=False)}), 422
 
+    conversation = None
+    if data.conversation_id is not None:
+        conversation = _own_conversation(user, data.conversation_id)
+        if not conversation:
+            return jsonify({'error': 'This chat no longer exists. Start a new one.'}), 404
+
     limited = _coach_limit_response(user)
     if limited:
         return limited
 
+    user_id = user.id
     coach_engine = _get_coach_engine()
     try:
-        result = coach_engine.chat(user.id, data)
+        reply = coach_engine.chat(
+            user_id, data.message, conversations.history(conversation),
+            title=conversation.title if conversation else None,
+            last_active=conversation.updated_at if conversation else None,
+            may_create=conversations.has_open_proposal(conversation),
+        )
     except coach_engine.CoachError as exc:
         return jsonify({'error': str(exc)}), 502
-    return jsonify(result.model_dump(mode='json'))
+    answer = conversations.store_turn(user_id, data.conversation_id, data.message, reply)
+    if answer is None:
+        return jsonify({'error': 'This chat no longer exists. Start a new one.'}), 404
+    return jsonify({
+        'conversation': _serialize_conversation(answer.conversation),
+        'message': _serialize_chat_message(answer),
+    })
 
 
-@app.route('/api/coach/flow', methods=['POST'])
-def coach_create_flow():
+def _own_conversation(user: User, conversation_id: int):
+    return Conversation.query.filter_by(id=conversation_id, user_id=user.id).first()
+
+
+def _serialize_conversation(conversation: Conversation):
+    return {
+        'id': conversation.id,
+        'title': conversation.title,
+        'updated_at': conversation.updated_at.isoformat() + 'Z',
+    }
+
+
+def _serialize_chat_message(message: ChatMessage):
+    flow = None
+    if message.flow:
+        try:
+            flow = _serialize_coach_flow(message.flow)
+        except ValidationError:  # one unreadable flow must not hide the conversation
+            app.logger.warning('Skipped flow %s: it does not match the current schema', message.flow_id)
+    return {'id': message.id, 'role': message.role, 'content': message.content, 'flow': flow}
+
+
+@app.route('/api/coach/conversations', methods=['GET'])
+def coach_list_conversations():
     user = _current_user()
     if not user:
         return jsonify({'error': 'Unauthorized'}), 401
-
-    try:
-        data = CreateFlowRequest.model_validate(request.get_json(silent=True))
-    except ValidationError as e:
-        return jsonify({'errors': e.errors(include_url=False, include_context=False)}), 422
-
-    limited = _coach_limit_response(user)
-    if limited:
-        return limited
-
-    coach_engine = _get_coach_engine()
-    try:
-        result = coach_engine.generate_flow(user.id, data)
-    except coach_engine.CoachError as exc:
-        return jsonify({'error': str(exc)}), 502
-
-    return _store_flow(user, result)
+    found = Conversation.query.filter_by(user_id=user.id).order_by(Conversation.updated_at.desc(), Conversation.id.desc())
+    return jsonify([_serialize_conversation(c) for c in found])
 
 
-def _store_flow(user: User, routine):
-    flow = Flow(
-        user_id=user.id,
-        name=routine.flow_name[:120],
-        target_focus=routine.target_focus[:120],
-        duration_minutes=routine.estimated_total_minutes,  # computed from the timeline, not the request
-        routine_data=routine.model_dump(mode='json'),
+@app.route('/api/coach/conversations/<int:conversation_id>', methods=['GET'])
+def coach_get_conversation(conversation_id):
+    user = _current_user()
+    if not user:
+        return jsonify({'error': 'Unauthorized'}), 401
+    conversation = _own_conversation(user, conversation_id)
+    if not conversation:
+        return jsonify({'error': 'Chat not found'}), 404
+    messages = (
+        ChatMessage.query.options(selectinload(ChatMessage.flow))
+        .filter_by(conversation_id=conversation.id).order_by(ChatMessage.id)
     )
-    db.session.add(flow)
+    return jsonify({
+        **_serialize_conversation(conversation),
+        'messages': [_serialize_chat_message(m) for m in messages],
+    })
+
+
+@app.route('/api/coach/conversations/<int:conversation_id>', methods=['DELETE'])
+def coach_delete_conversation(conversation_id):
+    """Delete a chat. Flows created in it stay."""
+    user = _current_user()
+    if not user:
+        return jsonify({'error': 'Unauthorized'}), 401
+    conversation = _own_conversation(user, conversation_id)
+    if not conversation:
+        return jsonify({'error': 'Chat not found'}), 404
+    db.session.delete(conversation)
     db.session.commit()
-    return jsonify(_serialize_coach_flow(flow)), 201
+    return '', 204
 
 
 @app.route('/api/coach/flows', methods=['POST'])
 def coach_save_flow():
-    """Save the routine from a chat reply as it is. No AI call, so it does not count against the usage caps."""
+    """Save a finished routine as it is. No AI call, so it does not count against the usage caps."""
     user = _current_user()
     if not user:
         return jsonify({'error': 'Unauthorized'}), 401
@@ -303,7 +348,10 @@ def coach_save_flow():
         return jsonify({'error': 'This routine cannot be saved. Ask the coach for a new one.'}), 422
     rules.fill_missing_rest(routine)
     routine.estimated_total_minutes = rules.total_minutes(routine)
-    return _store_flow(user, routine)
+    flow = conversations.new_flow(user.id, routine)
+    db.session.add(flow)
+    db.session.commit()
+    return jsonify(_serialize_coach_flow(flow)), 201
 
 
 @app.route('/api/workouts', methods=['POST'])
